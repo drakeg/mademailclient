@@ -1,6 +1,7 @@
 ---
 name: Feature proposal
 about: Propose a scoped improvement
+labels: enhancement, needs-triage
 ---
 ## User problem
 ## Proposed behavior

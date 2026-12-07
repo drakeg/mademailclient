@@ -1,0 +1,5 @@
+- [Home](Home)
+- [Project README](https://github.com/drakeg/mademailclient#readme)
+- [Roadmap](https://github.com/drakeg/mademailclient/blob/feat/project-foundation/tasks/plan.md)
+- [Issues](https://github.com/drakeg/mademailclient/issues)
+- [Discussions](https://github.com/drakeg/mademailclient/discussions)
