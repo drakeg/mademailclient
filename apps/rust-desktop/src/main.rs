@@ -165,7 +165,7 @@ impl eframe::App for MadeMail {
                 "accounts" => self.accounts.open(&ctx),
                 "refresh" => {
                     self.receiving.refresh(&self.scope);
-                    self.status = "Choose an account folder to refresh its mail.".into();
+                    self.status = "Refresh requested for the current mailbox.".into();
                 }
                 "about" => {
                     self.status =
