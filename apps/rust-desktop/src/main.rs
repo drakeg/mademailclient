@@ -17,6 +17,8 @@ struct MadeMail {
     rows: Vec<(egui::Id, MessageKey)>,
     reader: egui::Id,
     scroll_to: Option<MessageKey>,
+    search: String,
+    unread_only: bool,
 }
 impl MadeMail {
     fn new(
@@ -50,6 +52,8 @@ impl MadeMail {
             rows: Vec::new(),
             reader: egui::Id::unique("reader-text"),
             scroll_to: None,
+            search: String::new(),
+            unread_only: false,
         })
     }
     fn select(&mut self, key: MessageKey) {
@@ -120,7 +124,7 @@ impl MadeMail {
         if let Some(step) = step {
             let keys = self
                 .mailbox
-                .visible(&self.scope)
+                .filtered(&self.scope, &self.search, self.unread_only)
                 .iter()
                 .map(|m| m.key.clone())
                 .collect::<Vec<_>>();
@@ -304,9 +308,35 @@ impl eframe::App for MadeMail {
                     Scope::Folder { path, .. } => path.as_str(),
                     _ => "Inbox",
                 });
+                let changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut self.search)
+                            .hint_text("Search loaded sender or subject"),
+                    )
+                    .changed();
+                let unread_changed = ui.checkbox(&mut self.unread_only, "Unread only").changed();
+                let cleared = ui.button("Clear filters").clicked();
+                if cleared {
+                    self.search.clear();
+                    self.unread_only = false;
+                }
+                if changed || unread_changed || cleared {
+                    self.selected = None;
+                }
+                let count = self
+                    .mailbox
+                    .filtered(&self.scope, &self.search, self.unread_only)
+                    .len();
+                ui.label(format!("{count} matching loaded messages"));
+                if count == 0 {
+                    ui.label("No matching loaded messages. Clear filters or load a folder.");
+                }
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for message in self.mailbox.visible(&self.scope) {
+                    for message in
+                        self.mailbox
+                            .filtered(&self.scope, &self.search, self.unread_only)
+                    {
                         let title = format!(
                             "{}{}\n{}",
                             if message.unread { "Unread · " } else { "" },

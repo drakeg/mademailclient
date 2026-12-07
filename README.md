@@ -1,5 +1,9 @@
 # Made Mail
 
+[![Rust](https://img.shields.io/badge/Rust-native-orange?logo=rust)](Cargo.toml) [![JavaScript](https://img.shields.io/badge/JavaScript-Node.js-f7df1e?logo=javascript)](package.json) [![Electron](https://img.shields.io/badge/Electron-legacy%20desktop-47848f?logo=electron)](package.json)
+
+[![CI](https://github.com/drakeg/mademailclient/actions/workflows/ci.yml/badge.svg)](https://github.com/drakeg/mademailclient/actions/workflows/ci.yml) [![Rust CI](https://github.com/drakeg/mademailclient/actions/workflows/rust-desktop.yml/badge.svg)](https://github.com/drakeg/mademailclient/actions/workflows/rust-desktop.yml) [![Release](https://img.shields.io/github/v/release/drakeg/mademailclient?include_prereleases)](https://github.com/drakeg/mademailclient/releases) [![License](https://img.shields.io/github/license/drakeg/mademailclient)](LICENSE) [![Issues](https://img.shields.io/github/issues/drakeg/mademailclient)](https://github.com/drakeg/mademailclient/issues) [![PRs](https://img.shields.io/github/issues-pr/drakeg/mademailclient)](https://github.com/drakeg/mademailclient/pulls)
+
 An open-source email client bringing existing accounts into one workspace, inspired by familiar Outlook and Apple Mail workflows.
 
 ## Status

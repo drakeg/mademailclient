@@ -49,3 +49,7 @@ Accounts → Test IMAP and SMTP… shows the exact servers and requests explicit
 In `--account-fixture` mode the **Preview sign-in test…** button shows the confirmation, but Verify is disabled and a runtime guard prevents network use. Test certificates are used only by synthetic loopback tests, never production trust.
 
 Known-provider settings can be filled explicitly for Gmail, Yahoo and iCloud; see [provider presets](RUST_PROVIDER_PRESETS.md). These do not perform discovery or browser sign-in.
+
+## Loaded-header search and filtering
+
+The message pane filters the current loaded mailbox scope by case-insensitive sender or subject and optional unread state. Clear filters restores the loaded list; keyboard navigation follows the filtered rows. This is not server-side search and does not fetch bodies or additional pages. Live read flags remain unchanged.
