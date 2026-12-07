@@ -24,7 +24,7 @@ version = "=1.1.0"
 version = "=1.0.229"
 features = ["derive"]
 [dependencies.serde_json]
-version = "=1.0.154"
+version = "=1.0.156"
 [dependencies.zeroize]
 version = "=1.9.2"
 [dependencies.uuid]
