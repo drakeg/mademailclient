@@ -1,8 +1,11 @@
-//! One receive worker, one replaceable pending request; UI IDs never serve as IMAP UIDs.
+//! One receive worker, replaceable selection and bounded account refresh queue; UI IDs never serve as IMAP UIDs.
 use super::{Folder, Page, Reference};
 use crate::accounts;
 use made_mail_core::{Account, Mailbox, Message, MessageKey};
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::mpsc,
+};
 #[derive(Clone)]
 enum Request {
     Page {
@@ -39,6 +42,7 @@ pub struct Receiving {
     labels: HashMap<String, String>,
     worker: Option<Pending>,
     queued: Option<Request>,
+    refresh_queue: VecDeque<Request>,
     generation: u64,
     next_id: u64,
 }
@@ -72,7 +76,20 @@ impl Receiving {
         match scope {
             made_mail_core::Scope::Inbox(account) => self.folder(account, "INBOX"),
             made_mail_core::Scope::Folder { account, path } => self.folder(account, path),
-            made_mail_core::Scope::AllInboxes => {}
+            made_mail_core::Scope::AllInboxes => {
+                let mut accounts: Vec<_> = self.labels.keys().cloned().collect();
+                accounts.sort();
+                self.generation += 1;
+                self.queued = None;
+                self.refresh_queue = accounts
+                    .into_iter()
+                    .map(|account| Request::Page {
+                        account,
+                        folder: "INBOX".into(),
+                        list: true,
+                    })
+                    .collect();
+            }
         }
     }
     pub fn is_remote(&self, key: &MessageKey) -> bool {
@@ -87,11 +104,13 @@ impl Receiving {
         if self.queued.as_ref().is_some_and(|r| r.account() == id) {
             self.queued = None;
         }
+        self.refresh_queue.retain(|r| r.account() != id);
         // An already authenticated request may finish, but cannot repopulate the removed account.
         self.generation += 1;
     }
     fn enqueue(&mut self, request: Request) {
         self.generation += 1;
+        self.refresh_queue.clear();
         self.queued = Some(request);
     }
     pub fn poll(
@@ -123,7 +142,10 @@ impl Receiving {
             }
         }
         if self.worker.is_none()
-            && let Some(request) = self.queued.take()
+            && let Some(request) = self
+                .queued
+                .take()
+                .or_else(|| self.refresh_queue.pop_front())
         {
             let (tx, receiver) = mpsc::channel();
             let task = request.clone();
@@ -168,8 +190,24 @@ impl Receiving {
                 let keep = |key: &MessageKey, path: &str| {
                     key.account != *account
                         || (path.eq_ignore_ascii_case("INBOX")
-                            && !folder.eq_ignore_ascii_case("INBOX"))
+                            != folder.eq_ignore_ascii_case("INBOX"))
                 };
+                let previous: HashMap<_, _> = self
+                    .references
+                    .iter()
+                    .filter(|(key, r)| key.account == *account && r.folder == *folder)
+                    .map(|(key, r)| ((r.validity, r.uid), key.clone()))
+                    .collect();
+                let cached_bodies: HashMap<_, _> = mailbox
+                    .messages
+                    .iter()
+                    .filter(|m| m.key.account == *account && m.folder == *folder)
+                    .filter_map(|m| {
+                        self.references
+                            .get(&m.key)
+                            .map(|r| (m.key.clone(), (r.clone(), m.body.clone())))
+                    })
+                    .collect();
                 mailbox.messages.retain(|m| keep(&m.key, &m.folder));
                 self.references.retain(|key, r| keep(key, &r.folder));
                 if !mailbox.accounts.iter().any(|a| a.id == *account) {
@@ -182,16 +220,33 @@ impl Receiving {
                     self.folders.insert(account.clone(), folders);
                 }
                 for header in page.headers {
-                    self.next_id = self
-                        .next_id
-                        .checked_add(1)
-                        .ok_or("Session message limit reached. Restart the evaluation.")?;
-                    let key = MessageKey {
-                        account: account.clone(),
-                        id: self.next_id,
+                    let key = if let Some(key) =
+                        previous.get(&(header.reference.validity, header.reference.uid))
+                    {
+                        key.clone()
+                    } else {
+                        self.next_id = self
+                            .next_id
+                            .checked_add(1)
+                            .ok_or("Session message limit reached. Restart the evaluation.")?;
+                        MessageKey {
+                            account: account.clone(),
+                            id: self.next_id,
+                        }
                     };
+                    let body = cached_bodies.get(&key)
+                        .filter(|(reference, _)| reference == &header.reference)
+                        .map(|(_, body)| body.clone())
+                        .unwrap_or_else(|| "Select this message to load its text. Messages larger than 1 MiB cannot be opened in this evaluation.".into());
                     self.references.insert(key.clone(), header.reference);
-                    mailbox.messages.push(Message{key,sender:header.sender,subject:header.subject,body:"Select this message to load its text. Messages larger than 1 MiB cannot be opened in this evaluation.".into(),folder:folder.clone(),unread:header.unread});
+                    mailbox.messages.push(Message {
+                        key,
+                        sender: header.sender,
+                        subject: header.subject,
+                        body,
+                        folder: folder.clone(),
+                        unread: header.unread,
+                    });
                 }
             }
             (Request::Body { key, reference }, Answer::Body(body)) => {
@@ -288,6 +343,63 @@ mod tests {
         state.remove("sample-a", &mut mail);
         assert!(state.queued.is_none());
         assert!(mail.messages.iter().all(|m| m.key.account != "sample-a"));
+    }
+    #[test]
+    fn refresh_preserves_identity_and_other_folder_but_not_replaced_uidvalidity() {
+        let mut state = Receiving::default();
+        let mut mail = Mailbox {
+            accounts: vec![],
+            messages: vec![],
+        };
+        for folder in ["INBOX", "Archive", "INBOX"] {
+            let request = Request::Page {
+                account: "a".into(),
+                folder: folder.into(),
+                list: false,
+            };
+            state
+                .apply(&request, Answer::Page(page(folder)), &mut mail)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(mail.messages.len(), 2);
+        let inbox = mail
+            .messages
+            .iter()
+            .find(|m| m.folder == "INBOX")
+            .unwrap_or_else(|| panic!("missing inbox"));
+        assert_eq!(inbox.key.id, 1);
+        let mut changed = page("INBOX");
+        changed.headers[0].reference.validity = 2;
+        state
+            .apply(
+                &Request::Page {
+                    account: "a".into(),
+                    folder: "INBOX".into(),
+                    list: false,
+                },
+                Answer::Page(changed),
+                &mut mail,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(mail.messages.iter().all(|m| m.key.id != 1));
+    }
+    #[test]
+    fn unified_refresh_queues_every_account_and_selection_cancels_batch() {
+        let mut state = Receiving::default();
+        state.load_account("b".into(), "B".into());
+        state.load_account("a".into(), "A".into());
+        state.refresh(&made_mail_core::Scope::AllInboxes);
+        assert!(state.queued.is_none());
+        assert_eq!(
+            state
+                .refresh_queue
+                .iter()
+                .map(Request::account)
+                .collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        state.folder("a", "Archive");
+        assert!(state.refresh_queue.is_empty());
     }
     #[test]
     fn obsolete_worker_reply_cannot_populate_the_mailbox() {
