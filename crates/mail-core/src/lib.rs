@@ -69,6 +69,19 @@ impl Mailbox {
             })
             .collect()
     }
+    /// Filter only loaded headers within the selected mailbox scope.
+    pub fn filtered(&self, scope: &Scope, query: &str, unread_only: bool) -> Vec<&Message> {
+        let query = query.trim().to_lowercase();
+        self.visible(scope)
+            .into_iter()
+            .filter(|m| {
+                (!unread_only || m.unread)
+                    && (query.is_empty()
+                        || m.sender.to_lowercase().contains(&query)
+                        || m.subject.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
     pub fn open(&mut self, key: &MessageKey) -> Option<&Message> {
         let message = self.messages.iter_mut().find(|m| &m.key == key)?;
         message.unread = false;
@@ -114,5 +127,39 @@ mod folder_tests {
                 })
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn filters_loaded_headers_without_crossing_scope_or_searching_bodies() {
+        let mut mailbox = Mailbox::sample();
+        assert_eq!(
+            mailbox
+                .filtered(&Scope::AllInboxes, "  MORGAN ", false)
+                .len(),
+            1
+        );
+        assert!(
+            mailbox
+                .filtered(&Scope::Inbox("sample-b".into()), "Morgan", false)
+                .is_empty()
+        );
+        assert!(
+            mailbox
+                .filtered(&Scope::AllInboxes, "Sent fixture", false)
+                .is_empty()
+        );
+        assert!(
+            mailbox
+                .filtered(&Scope::AllInboxes, "fictional", false)
+                .is_empty()
+        );
+        mailbox.messages[0].unread = false;
+        assert_eq!(mailbox.filtered(&Scope::AllInboxes, "", true).len(), 1);
+        assert_eq!(mailbox.filtered(&Scope::AllInboxes, "", false).len(), 2);
     }
 }

@@ -165,3 +165,8 @@ Under review: separately report IMAP/SMTP authentication over validated TLS or m
 ### N04a — Rust read-only folders and message loading
 
 Implemented for review with explicit connection consent, trusted transport reuse, bounded LIST/EXAMINE/PEEK reads, separate UI and server identities, mailbox replacement guards and one-worker selection handling. Startup is empty. See RUST_RECEIVING.md for exact caps and evidence. Receiving does not complete read/flag changes, deletion, sending, synchronization or real-provider acceptance. Existing Release installers remain unchanged.
+
+
+### N04b — loaded-message triage (partial)
+
+Local header search and unread filtering improve triage of loaded folders without additional network requests. Regression coverage checks scope, case handling and unread state. Server-side search, pagination, mutation journal and platform runtime acceptance remain open.

@@ -18,3 +18,6 @@ N03b: add explicit trusted-TLS IMAP/SMTP authentication checks for saved Rust se
 N03c: restore provider presets from merged PR #25, which targeted the previous feature branch and was absent from the active base. Preserve Gmail/Yahoo/iCloud defaults and custom-field safeguards.
 
 N04a: implement explicit read-only folder/header/body loading, empty startup, scope isolation, stable server references, stale response guards and bounded plain-text decoding. See docs/RUST_RECEIVING.md. Synthetic tests and Mac sample/temporary-settings GUI checks passed; cross-platform CI and real-provider acceptance must be reported separately. Sending, mutations, synchronization and installer cutover remain backlog.
+
+
+N04b (partial): loaded-header search and unread filter, counts, clear action and scoped keyboard navigation implemented. Server search, incremental synchronization and mailbox mutation remain open.
