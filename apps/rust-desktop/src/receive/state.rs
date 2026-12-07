@@ -13,6 +13,10 @@ enum Request {
         folder: String,
         list: bool,
     },
+    Older {
+        account: String,
+        cursor: Reference,
+    },
     Body {
         key: MessageKey,
         reference: Reference,
@@ -21,7 +25,7 @@ enum Request {
 impl Request {
     fn account(&self) -> &str {
         match self {
-            Self::Page { account, .. } => account,
+            Self::Page { account, .. } | Self::Older { account, .. } => account,
             Self::Body { key, .. } => &key.account,
         }
     }
@@ -92,6 +96,26 @@ impl Receiving {
             }
         }
     }
+    pub fn load_older(&mut self, scope: &made_mail_core::Scope) {
+        let (account, folder) = match scope {
+            made_mail_core::Scope::Inbox(account) => (account, "INBOX"),
+            made_mail_core::Scope::Folder { account, path } => (account, path.as_str()),
+            _ => return,
+        };
+        if let Some(cursor) = self
+            .references
+            .iter()
+            .filter(|(k, r)| &k.account == account && r.folder == folder)
+            .map(|(_, r)| r)
+            .min_by_key(|r| r.uid)
+            .cloned()
+        {
+            self.enqueue(Request::Older {
+                account: account.clone(),
+                cursor,
+            });
+        }
+    }
     pub fn is_remote(&self, key: &MessageKey) -> bool {
         self.references.contains_key(key)
     }
@@ -135,7 +159,7 @@ impl Receiving {
                     && self.labels.contains_key(worker.request.account())
                 {
                     match result.and_then(|answer|self.apply(&worker.request,answer,mailbox)) {
-                        Ok(())=>*status="Read-only mail loaded · newest 50 messages per folder · server flags unchanged".into(),
+                        Ok(())=>*status="Read-only mail loaded · up to 1,000 loaded messages per folder · server flags unchanged".into(),
                         Err(error)=>*status=error.into(),
                     }
                 }
@@ -163,6 +187,9 @@ impl Receiving {
                 let result = settings.and_then(|settings| match &task {
                     Request::Page { folder, list, .. } => {
                         super::page(&settings, folder, *list).map(Answer::Page)
+                    }
+                    Request::Older { cursor, .. } => {
+                        super::older(&settings, cursor).map(Answer::Page)
                     }
                     Request::Body { reference, .. } => {
                         super::body(&settings, reference).map(Answer::Body)
@@ -249,6 +276,60 @@ impl Receiving {
                     });
                 }
             }
+            (Request::Older { account, cursor }, Answer::Page(page)) => {
+                if !self
+                    .references
+                    .iter()
+                    .any(|(k, r)| k.account == *account && r == cursor)
+                {
+                    return Err("Folder changed. Refresh before loading older mail.");
+                }
+                if page.headers.is_empty() {
+                    return Err("No older messages found.");
+                }
+                let loaded = self
+                    .references
+                    .iter()
+                    .filter(|(k, r)| k.account == *account && r.folder == cursor.folder)
+                    .count();
+                if loaded + page.headers.len() > 1000 {
+                    return Err(
+                        "Loaded message limit reached (1,000 per folder). Refresh to reset.",
+                    );
+                }
+                for header in page.headers {
+                    if header.reference.validity != cursor.validity
+                        || header.reference.folder != cursor.folder
+                        || header.reference.uid >= cursor.uid
+                    {
+                        return Err("Unexpected older message identity.");
+                    }
+                    if self.references.iter().any(|(k, r)| {
+                        k.account == *account
+                            && r.folder == cursor.folder
+                            && r.uid == header.reference.uid
+                    }) {
+                        continue;
+                    }
+                    self.next_id = self
+                        .next_id
+                        .checked_add(1)
+                        .ok_or("Session message limit reached.")?;
+                    let key = MessageKey {
+                        account: account.clone(),
+                        id: self.next_id,
+                    };
+                    self.references.insert(key.clone(), header.reference);
+                    mailbox.messages.push(Message {
+                        key,
+                        sender: header.sender,
+                        subject: header.subject,
+                        body: "Select this message to load its text.".into(),
+                        folder: cursor.folder.clone(),
+                        unread: header.unread,
+                    });
+                }
+            }
             (Request::Body { key, reference }, Answer::Body(body)) => {
                 if self.references.get(key) != Some(reference) {
                     return Err("Folder changed. Select the message again.");
@@ -285,6 +366,38 @@ mod tests {
                 unread: true,
             }],
         }
+    }
+    #[test]
+    fn older_page_appends_without_duplicates() {
+        let mut state = Receiving::default();
+        let mut mail = Mailbox {
+            accounts: vec![],
+            messages: vec![],
+        };
+        let mut first = page("INBOX");
+        first.headers[0].reference.uid = 10;
+        let cursor = first.headers[0].reference.clone();
+        state
+            .apply(
+                &Request::Page {
+                    account: "a".into(),
+                    folder: "INBOX".into(),
+                    list: false,
+                },
+                Answer::Page(first),
+                &mut mail,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        let request = Request::Older {
+            account: "a".into(),
+            cursor,
+        };
+        for _ in 0..2 {
+            state
+                .apply(&request, Answer::Page(page("INBOX")), &mut mail)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+        assert_eq!(mail.messages.len(), 2);
     }
     #[test]
     fn same_uid_in_two_folders_never_reuses_ui_identity() {
