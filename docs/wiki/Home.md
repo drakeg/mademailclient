@@ -11,3 +11,5 @@ Made Mail is an open-source desktop email client. The existing Electron applicat
 - [Sponsor development](https://github.com/sponsors/drakeg)
 
 Use synthetic accounts and sanitized logs when reporting problems. Never post private email or credentials.
+
+Support development with [Buy Me a Coffee](https://www.buymeacoffee.com/madmallard) or GitHub Sponsors.
