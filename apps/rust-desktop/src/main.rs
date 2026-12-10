@@ -19,6 +19,8 @@ struct MadeMail {
     scroll_to: Option<MessageKey>,
     search: String,
     unread_only: bool,
+    auto_refresh: bool,
+    next_refresh: std::time::Instant,
 }
 impl MadeMail {
     fn new(
@@ -54,6 +56,8 @@ impl MadeMail {
             scroll_to: None,
             search: String::new(),
             unread_only: false,
+            auto_refresh: false,
+            next_refresh: std::time::Instant::now(),
         })
     }
     fn select(&mut self, key: MessageKey) {
@@ -192,6 +196,22 @@ impl eframe::App for MadeMail {
             self.scope = Scope::AllInboxes;
             self.receiving.load_account(id, label);
         }
+        if self.auto_refresh && !self.sample {
+            let now = std::time::Instant::now();
+            if now >= self.next_refresh {
+                // Avoid interrupting reading, account settings, or interactive requests.
+                if self.selected.is_none()
+                    && !self.accounts.is_open()
+                    && self.receiving.can_auto_refresh()
+                {
+                    self.receiving.refresh(&Scope::AllInboxes);
+                    self.next_refresh = now + std::time::Duration::from_secs(300);
+                } else {
+                    self.next_refresh = now + std::time::Duration::from_secs(15);
+                }
+            }
+            ctx.request_repaint_after(self.next_refresh.saturating_duration_since(now));
+        }
         self.receiving
             .poll(&mut self.mailbox, &mut self.status, &ctx);
         if self
@@ -240,6 +260,9 @@ impl eframe::App for MadeMail {
                 } else {
                     "Read-only evaluation"
                 });
+                if !self.sample && ui.checkbox(&mut self.auto_refresh, "Auto-refresh inboxes (5 min)").on_hover_text("Session only. Refreshes loaded inboxes when idle; resets inbox pagination.").changed() {
+                    self.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(300);
+                }
             });
         });
         egui::Panel::left("folders")

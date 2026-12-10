@@ -76,6 +76,12 @@ impl Receiving {
             });
         }
     }
+    pub fn can_auto_refresh(&self) -> bool {
+        !self.labels.is_empty()
+            && self.worker.is_none()
+            && self.queued.is_none()
+            && self.refresh_queue.is_empty()
+    }
     pub fn refresh(&mut self, scope: &made_mail_core::Scope) {
         match scope {
             made_mail_core::Scope::Inbox(account) => self.folder(account, "INBOX"),
@@ -366,6 +372,17 @@ mod tests {
                 unread: true,
             }],
         }
+    }
+    #[test]
+    fn auto_refresh_requires_loaded_accounts_and_idle_queue() {
+        let mut state = Receiving::default();
+        assert!(!state.can_auto_refresh());
+        state.load_account("a".into(), "A".into());
+        assert!(!state.can_auto_refresh());
+        state.queued = None;
+        assert!(state.can_auto_refresh());
+        state.refresh(&made_mail_core::Scope::AllInboxes);
+        assert!(!state.can_auto_refresh());
     }
     #[test]
     fn older_page_appends_without_duplicates() {

@@ -25,3 +25,5 @@ N04b (partial): loaded-header search and unread filter, counts, clear action and
 N04b refresh slice: unified refresh visits explicitly loaded accounts sequentially; selection cancels remaining refresh work. Stable UIDVALIDITY/UID retains UI identity and unchanged cached text; refreshing Inbox preserves the other cached folder. Still newest 50, read-only; no incremental server sync or pagination.
 
 N04b pagination: individual folders load older UID pages, deduplicate and preserve existing messages, reject changed UIDVALIDITY, cap loaded headers at 1,000. Refresh resets pagination. Background sync and mutations remain open.
+
+N04b background refresh: opt-in session-only five-minute inbox polling, deferred during reading, account settings and queued requests. Incremental sync and mutations remain open.
