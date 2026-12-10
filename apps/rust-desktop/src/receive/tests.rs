@@ -131,3 +131,28 @@ fn text_preview_is_explicitly_truncated_and_message_complexity_is_bounded() {
     raw.push_str("--x--\r\n");
     assert!(body_from(&mut script(&input(&raw)), &reference).is_err());
 }
+
+#[test]
+fn older_page_uses_uid_cursor_and_rejects_changed_validity() {
+    let cursor = Reference {
+        folder: "INBOX".into(),
+        validity: 42,
+        uid: 100,
+        size: 200,
+    };
+    let raw = "From: fixture@example.invalid\r\nSubject: Older\r\n\r\n";
+    let mut stream = script(&format!(
+        "* 80 EXISTS\r\n* OK [UIDVALIDITY 42] stable\r\nR001 OK ready\r\n* SEARCH 3 77\r\nR001 OK searched\r\n* 2 FETCH (UID 77 FLAGS () RFC822.SIZE 200 BODY[HEADER.FIELDS (FROM SUBJECT)] {{{}}}\r\n{})\r\nR001 OK done\r\n",
+        raw.len(),
+        raw
+    ));
+    let result =
+        headers_before(&mut stream, "INBOX", Some(&cursor)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(result[0].reference.uid, 77);
+    let commands = String::from_utf8_lossy(&stream.get_ref().output);
+    assert!(commands.contains("UID SEARCH UID 1:99"));
+    assert!(commands.contains("UID FETCH 77,3"));
+    let mut changed = script("* 80 EXISTS\r\n* OK [UIDVALIDITY 43] changed\r\nR001 OK ready\r\n");
+    assert!(headers_before(&mut changed, "INBOX", Some(&cursor)).is_err());
+    assert!(!String::from_utf8_lossy(&changed.get_ref().output).contains("SEARCH"));
+}

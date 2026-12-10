@@ -43,6 +43,13 @@ pub(crate) fn page_from<S: Read + Write>(
     let headers = headers(reader, folder)?;
     Ok(Page { folders, headers })
 }
+pub fn older(settings: &Settings, cursor: &Reference) -> Result<Page> {
+    let mut reader = crate::verify::imap_reader(settings)?;
+    Ok(Page {
+        folders: None,
+        headers: headers_before(&mut reader, &cursor.folder, Some(cursor))?,
+    })
+}
 pub fn body(settings: &Settings, reference: &Reference) -> Result<String> {
     let mut reader = crate::verify::imap_reader(settings)?;
     body_from(&mut reader, reference)
@@ -148,18 +155,51 @@ fn examine<S: Read + Write>(reader: &mut BufReader<S>, folder: &str) -> Result<(
     ))
 }
 fn headers<S: Read + Write>(reader: &mut BufReader<S>, folder: &str) -> Result<Vec<Header>> {
+    headers_before(reader, folder, None)
+}
+fn headers_before<S: Read + Write>(
+    reader: &mut BufReader<S>,
+    folder: &str,
+    cursor: Option<&Reference>,
+) -> Result<Vec<Header>> {
     let (validity, count) = examine(reader, folder)?;
-    if count == 0 {
+    if cursor.is_some_and(|r| r.validity != validity || r.folder != folder) {
+        return Err("Mailbox identity changed. Refresh before loading older mail.");
+    }
+    if count == 0 || cursor.is_some_and(|r| r.uid <= 1) {
         return Ok(vec![]);
     }
     let start = count.saturating_sub(49).max(1);
-    let request = format!(
-        "FETCH {start}:{count} (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])"
-    );
+    let request = if let Some(cursor) = cursor {
+        let mut uids = Vec::new();
+        for response in command(reader, &format!("UID SEARCH UID 1:{}", cursor.uid - 1))? {
+            if let R::MailboxData(M::Search(ids)) = response {
+                uids.extend(ids);
+            }
+        }
+        uids.retain(|uid| *uid > 0 && *uid < cursor.uid);
+        uids.sort_unstable();
+        uids.dedup();
+        if uids.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids = uids
+            .iter()
+            .rev()
+            .take(50)
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("UID FETCH {ids} (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
+    } else {
+        format!(
+            "FETCH {start}:{count} (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])"
+        )
+    };
     let mut headers = Vec::new();
     for response in command(reader, &request)? {
         if let R::Fetch(seq, attributes) = response {
-            if seq < start || seq > count {
+            if cursor.is_none() && (seq < start || seq > count) {
                 continue;
             }
             let mut uid = None;
@@ -183,6 +223,9 @@ fn headers<S: Read + Write>(reader: &mut BufReader<S>, folder: &str) -> Result<V
             let (Some(uid), Some(size), Some(raw)) = (uid, size, raw) else {
                 continue;
             };
+            if cursor.is_some_and(|r| uid >= r.uid) {
+                continue;
+            }
             if uid == 0
                 || headers.iter().any(|h: &Header| h.reference.uid == uid)
                 || headers.len() >= 50
