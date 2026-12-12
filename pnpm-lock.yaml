@@ -192,8 +192,8 @@ importers:
         specifier: 3.15.4
         version: 3.15.4
       nodemailer:
-        specifier: 10.6.5
-        version: 10.6.5
+        specifier: 10.6.6
+        version: 10.6.6
     devDependencies:
       electron:
         specifier: 45.7.0
@@ -987,10 +987,6 @@ packages:
 
   node-int64@0.4.0:
     resolution: {integrity: sha512-O5lz91xSOeoXP6DulyHfllpq+Eg00MWitZIbtPfoSEvqIHdl5gfcY6hYzDWnj0qD5tz52PI08u9qUvSVeUBeHw==}
-
-  nodemailer@10.6.5:
-    resolution: {integrity: sha512-1ddDjFAIlMzUZv8U3Sfi8ajJetrJP1GBTDM2b6V6Kz9ootDcuuh/2hH5k59s3W27r6/egwAEU3i8ob9doNiE/g==}
-    engines: {node: '>=20.0.0'}
 
   nodemailer@10.6.6:
     resolution: {integrity: sha512-ExGtgSByaI7csV6iLLlyFGMRo8c9xvVR+p8zvnguI4/ndjIHpAiSlA3mK7G6GGzl6IkCUvdt2ibUnf4SBDOHoA==}
@@ -2357,8 +2353,6 @@ snapshots:
       which: 6.0.1
 
   node-int64@0.4.0: {}
-
-  nodemailer@10.6.5: {}
 
   nodemailer@10.6.6: {}
 
