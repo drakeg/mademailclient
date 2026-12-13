@@ -1,3 +1,4 @@
+import {compileMailSearch} from '/packages/core/mail-search.mjs';
 import {createAttachmentView} from '/apps/web/attachments.mjs';
 import {reconcileMessage,patchMessageFlags} from '/packages/core/message-state.mjs';
 document.documentElement.dataset.shell = window.desktopMail?.isDesktop ? 'desktop' : 'browser';
@@ -59,7 +60,7 @@ function inView(m,target=view){
  if(target==='flagged')return m.flagged&&!['trash','junk'].includes(roleOf(m));
  return m.folder===target;
 }
-function visibleMessages(){const term=el('search').value.toLowerCase();return messages.filter(m=>inView(m)&&(!unreadOnly||m.unread)&&[m.from,m.subject,m.body].some(v=>v.toLowerCase().includes(term)));}
+function visibleMessages(){const matches=compileMailSearch(el('search').value);return messages.filter(m=>inView(m)&&(!unreadOnly||m.unread)&&matches(m));}
 function notice(value){el('notice').textContent=value;el('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>{el('notice').hidden=true;},4500);}
 function renderReader(visible){
  const m=visible.find(m=>m.id===selectedId);el('reader').replaceChildren();

@@ -27,3 +27,5 @@ N04b refresh slice: unified refresh visits explicitly loaded accounts sequential
 N04b pagination: individual folders load older UID pages, deduplicate and preserve existing messages, reject changed UIDVALIDITY, cap loaded headers at 1,000. Refresh resets pagination. Background sync and mutations remain open.
 
 N04b background refresh: opt-in session-only five-minute inbox polling, deferred during reading, account settings and queued requests. Incremental sync and mutations remain open.
+
+Competitive benchmark: MailCraft (UCSLabs/mailcraft), feature inspiration only, no code copied. Prioritize offline cache, incremental sync, structured search, conversation threading, undo and shared command registry. Keep functional Electron installation until native parity. Structured loaded-mail search implemented in Electron; server search and cross-folder scope remain open.
