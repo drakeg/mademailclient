@@ -271,7 +271,11 @@ impl eframe::App for MadeMail {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(12.0);
-                    let all = ui.selectable_label(self.scope == Scope::AllInboxes, "All Inboxes");
+                    let all = ui.selectable_label(
+                        self.scope == Scope::AllInboxes,
+                        self.mailbox
+                            .navigation_label(&Scope::AllInboxes, "All Inboxes"),
+                    );
                     self.folders.push(all.id);
                     if all.clicked() {
                         self.scope = Scope::AllInboxes;
@@ -284,7 +288,8 @@ impl eframe::App for MadeMail {
                         let scope = Scope::Inbox(account.id.clone());
                         let inbox = ui.selectable_label(
                             self.scope == scope,
-                            format!("Inbox — {}", account.label),
+                            self.mailbox
+                                .navigation_label(&scope, &format!("Inbox — {}", account.label)),
                         );
                         self.folders.push(inbox.id);
                         if inbox.clicked() {
@@ -303,7 +308,10 @@ impl eframe::App for MadeMail {
                                 };
                                 let row = ui.add_enabled(
                                     folder.selectable,
-                                    egui::Button::new(&folder.label).selected(self.scope == scope),
+                                    egui::Button::new(
+                                        self.mailbox.navigation_label(&scope, &folder.label),
+                                    )
+                                    .selected(self.scope == scope),
                                 );
                                 if folder.selectable {
                                     self.folders.push(row.id);
