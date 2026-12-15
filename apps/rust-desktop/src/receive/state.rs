@@ -3,7 +3,7 @@ use super::{Folder, Page, Reference};
 use crate::accounts;
 use made_mail_core::{Account, Mailbox, Message, MessageKey};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
 };
 #[derive(Clone)]
@@ -49,6 +49,7 @@ pub struct Receiving {
     refresh_queue: VecDeque<Request>,
     generation: u64,
     next_id: u64,
+    exhausted: HashSet<(String, String)>,
 }
 impl Receiving {
     pub fn load_account(&mut self, id: String, label: String) {
@@ -102,7 +103,38 @@ impl Receiving {
             }
         }
     }
+    pub fn older_unavailable(&self, scope: &made_mail_core::Scope) -> Option<&'static str> {
+        if self.worker.is_some() || self.queued.is_some() || !self.refresh_queue.is_empty() {
+            return Some("Loading mail…");
+        }
+        let (account, folder) = match scope {
+            made_mail_core::Scope::Inbox(account) => (account, "INBOX"),
+            made_mail_core::Scope::Folder { account, path } => (account, path.as_str()),
+            _ => return Some("Choose an individual folder to load older messages."),
+        };
+        if self.exhausted.contains(&(account.clone(), folder.into())) {
+            return Some("No older messages. Refresh to check again.");
+        }
+        let references: Vec<_> = self
+            .references
+            .iter()
+            .filter(|(key, reference)| &key.account == account && reference.folder == folder)
+            .map(|(_, reference)| reference)
+            .collect();
+        if references.is_empty() {
+            Some("Load this folder before requesting older messages.")
+        } else if references.len() >= 1000 {
+            Some("Loaded message limit reached (1,000). Refresh to reset.")
+        } else if references.iter().any(|reference| reference.uid == 1) {
+            Some("No older messages. Refresh to check again.")
+        } else {
+            None
+        }
+    }
     pub fn load_older(&mut self, scope: &made_mail_core::Scope) {
+        if self.older_unavailable(scope).is_some() {
+            return;
+        }
         let (account, folder) = match scope {
             made_mail_core::Scope::Inbox(account) => (account, "INBOX"),
             made_mail_core::Scope::Folder { account, path } => (account, path.as_str()),
@@ -127,6 +159,7 @@ impl Receiving {
     }
     pub fn remove(&mut self, id: &str, mailbox: &mut Mailbox) {
         self.labels.remove(id);
+        self.exhausted.retain(|(account, _)| account != id);
         self.folders.remove(id);
         self.references.retain(|k, _| k.account != id);
         mailbox.accounts.retain(|a| a.id != id);
@@ -219,6 +252,12 @@ impl Receiving {
                 },
                 Answer::Page(page),
             ) => {
+                // Reset exhaustion for replaced/evicted pages; preserve the other cached scope.
+                self.exhausted.retain(|(id, path)| {
+                    id != account
+                        || (path.eq_ignore_ascii_case("INBOX")
+                            != folder.eq_ignore_ascii_case("INBOX"))
+                });
                 // Keep each Inbox plus at most one additional folder per account in memory.
                 let keep = |key: &MessageKey, path: &str| {
                     key.account != *account
@@ -291,7 +330,9 @@ impl Receiving {
                     return Err("Folder changed. Refresh before loading older mail.");
                 }
                 if page.headers.is_empty() {
-                    return Err("No older messages found.");
+                    self.exhausted
+                        .insert((account.clone(), cursor.folder.clone()));
+                    return Ok(());
                 }
                 let loaded = self
                     .references
@@ -383,6 +424,102 @@ mod tests {
         assert!(state.can_auto_refresh());
         state.refresh(&made_mail_core::Scope::AllInboxes);
         assert!(!state.can_auto_refresh());
+    }
+    #[test]
+    fn pagination_exhaustion_is_scoped_and_refresh_resets_it() {
+        let mut state = Receiving::default();
+        let mut mail = Mailbox::sample();
+        let scope = made_mail_core::Scope::Inbox("a".into());
+        assert!(state.older_unavailable(&scope).is_some());
+        let mut first = page("INBOX");
+        first.headers[0].reference.uid = 10;
+        let cursor = first.headers[0].reference.clone();
+        let refresh = Request::Page {
+            account: "a".into(),
+            folder: "INBOX".into(),
+            list: false,
+        };
+        state
+            .apply(&refresh, Answer::Page(first), &mut mail)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(state.older_unavailable(&scope).is_none());
+        state.load_older(&scope);
+        let generation = state.generation;
+        state.load_older(&scope);
+        assert_eq!(
+            state.generation, generation,
+            "Repeated clicks must not supersede pending pagination"
+        );
+        assert_eq!(state.older_unavailable(&scope), Some("Loading mail…"));
+        state.queued = None;
+        state
+            .apply(
+                &Request::Older {
+                    account: "a".into(),
+                    cursor,
+                },
+                Answer::Page(Page {
+                    folders: None,
+                    headers: vec![],
+                }),
+                &mut mail,
+            )
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(state.older_unavailable(&scope).is_some());
+        state.load_older(&scope);
+        assert!(state.queued.is_none());
+        state.exhausted.insert(("b".into(), "INBOX".into()));
+        let mut replacement = page("INBOX");
+        replacement.headers[0].reference.uid = 20;
+        state
+            .apply(&refresh, Answer::Page(replacement), &mut mail)
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(state.older_unavailable(&scope).is_none());
+        assert!(state.exhausted.contains(&("b".into(), "INBOX".into())));
+        state.remove("b", &mut mail);
+        assert!(!state.exhausted.contains(&("b".into(), "INBOX".into())));
+    }
+    #[test]
+    fn uid_one_and_cache_cap_prevent_more_pagination() {
+        let mut state = Receiving::default();
+        let scope = made_mail_core::Scope::Inbox("a".into());
+        for uid in 2..1002 {
+            state.references.insert(
+                MessageKey {
+                    account: "a".into(),
+                    id: u64::from(uid),
+                },
+                Reference {
+                    folder: "INBOX".into(),
+                    validity: 1,
+                    uid,
+                    size: 12,
+                },
+            );
+        }
+        assert!(
+            state
+                .older_unavailable(&scope)
+                .is_some_and(|reason| reason.contains("1,000"))
+        );
+        state.references.clear();
+        state.references.insert(
+            MessageKey {
+                account: "a".into(),
+                id: 1,
+            },
+            Reference {
+                folder: "INBOX".into(),
+                validity: 1,
+                uid: 1,
+                size: 12,
+            },
+        );
+        assert!(
+            state
+                .older_unavailable(&scope)
+                .is_some_and(|reason| reason.starts_with("No older"))
+        );
     }
     #[test]
     fn older_page_appends_without_duplicates() {

@@ -359,11 +359,16 @@ impl eframe::App for MadeMail {
                     .filtered(&self.scope, &self.search, self.unread_only)
                     .len();
                 ui.label(format!("{count} matching loaded messages"));
-                if !self.sample
-                    && self.scope != Scope::AllInboxes
-                    && ui.button("Load older messages").clicked()
-                {
-                    self.receiving.load_older(&self.scope);
+                if !self.sample && self.scope != Scope::AllInboxes {
+                    let reason = self.receiving.older_unavailable(&self.scope);
+                    let button =
+                        ui.add_enabled(reason.is_none(), egui::Button::new("Load older messages"));
+                    if let Some(reason) = reason {
+                        button.on_disabled_hover_text(reason);
+                        ui.label(reason);
+                    } else if button.clicked() {
+                        self.receiving.load_older(&self.scope);
+                    }
                 }
                 if count == 0 {
                     ui.label("No matching loaded messages. Clear filters or load a folder.");
