@@ -37,3 +37,5 @@ Mac GUI acceptance uses only fictional sample mail and the temporary account fix
 
 ### Unified refresh
 Refresh All Inboxes queues each explicitly loaded account in deterministic order, using one worker. Selecting a folder or message cancels remaining batch work. Refresh preserves stable message identities and the other cached folder; changed UIDVALIDITY invalidates old identities. The newest-50 limit and read-only server behavior remain.
+
+Unread navigation counts: All Inboxes, account Inboxes and cached folders show “N loaded unread” when positive. Counts include only cached headers, ignore search/unread filters, and update as cached pages are replaced or accounts removed. No badge is shown for zero or unloaded folders; this does not assert that the server folder is empty. Live message opening still leaves server read flags unchanged.

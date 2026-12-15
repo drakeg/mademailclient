@@ -82,6 +82,22 @@ impl Mailbox {
             })
             .collect()
     }
+    /// Count unread headers in memory, independent of the current search/filter.
+    /// This is not a server-wide unread total.
+    pub fn loaded_unread(&self, scope: &Scope) -> usize {
+        self.visible(scope)
+            .iter()
+            .filter(|message| message.unread)
+            .count()
+    }
+    pub fn navigation_label(&self, scope: &Scope, label: &str) -> String {
+        let count = self.loaded_unread(scope);
+        if count == 0 {
+            label.into()
+        } else {
+            format!("{label} · {count} loaded unread")
+        }
+    }
     pub fn open(&mut self, key: &MessageKey) -> Option<&Message> {
         let message = self.messages.iter_mut().find(|m| &m.key == key)?;
         message.unread = false;
@@ -161,5 +177,48 @@ mod filter_tests {
         mailbox.messages[0].unread = false;
         assert_eq!(mailbox.filtered(&Scope::AllInboxes, "", true).len(), 1);
         assert_eq!(mailbox.filtered(&Scope::AllInboxes, "", false).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod navigation_count_tests {
+    use super::*;
+    #[test]
+    fn counts_follow_account_folder_and_local_read_state_without_filters() {
+        let mut mailbox = Mailbox::sample();
+        mailbox.messages[2].unread = true;
+        assert_eq!(mailbox.loaded_unread(&Scope::AllInboxes), 2);
+        assert_eq!(mailbox.loaded_unread(&Scope::Inbox("sample-a".into())), 1);
+        let sent = Scope::Folder {
+            account: "sample-a".into(),
+            path: "Sent".into(),
+        };
+        assert_eq!(mailbox.loaded_unread(&sent), 1);
+        assert_eq!(
+            mailbox.navigation_label(&sent, "Sent"),
+            "Sent · 1 loaded unread"
+        );
+        assert!(
+            mailbox
+                .filtered(&Scope::AllInboxes, "no match", true)
+                .is_empty()
+        );
+        assert_eq!(mailbox.loaded_unread(&Scope::AllInboxes), 2);
+        let key = mailbox.messages[0].key.clone();
+        mailbox.open(&key);
+        assert_eq!(mailbox.loaded_unread(&Scope::AllInboxes), 1);
+        mailbox.messages.retain(|m| m.key.account != "sample-b");
+        assert_eq!(
+            mailbox.navigation_label(&Scope::AllInboxes, "All Inboxes"),
+            "All Inboxes"
+        );
+        assert_eq!(mailbox.loaded_unread(&sent), 1);
+        assert_eq!(
+            mailbox.loaded_unread(&Scope::Folder {
+                account: "sample-b".into(),
+                path: "Sent".into()
+            }),
+            0
+        );
     }
 }

@@ -27,3 +27,6 @@ N04b refresh slice: unified refresh visits explicitly loaded accounts sequential
 N04b pagination: individual folders load older UID pages, deduplicate and preserve existing messages, reject changed UIDVALIDITY, cap loaded headers at 1,000. Refresh resets pagination. Background sync and mutations remain open.
 
 N04b background refresh: opt-in session-only five-minute inbox polling, deferred during reading, account settings and queued requests. Incremental sync and mutations remain open.
+
+Unread navigation counts: All Inboxes, account Inboxes and cached folders show “N loaded unread” when positive. Counts include only cached headers, ignore search/unread filters, and update as cached pages are replaced or accounts removed. No badge is shown for zero or unloaded folders; this does not assert that the server folder is empty. Live message opening still leaves server read flags unchanged.
+Validation: Mac fictional sample showed two unified unread headers and one per account; opening Morgan reduced only that account/unified count. Searching for no match left counts unchanged. Empty startup showed no count. Rust formatting/clippy, workspace tests (44 passed, one opt-in native-store test ignored), JavaScript tests (109 passed) and syntax checks passed locally. Windows/Linux runtime validation remains pending.
