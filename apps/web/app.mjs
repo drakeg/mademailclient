@@ -91,6 +91,14 @@ function render(){
 }
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=async()=>{view=b.dataset.view;selectedId=null;render();await loadSelectedBody(true);});
 el('search').oninput=render;
+el('search').addEventListener('keydown',event=>{
+ if(event.key==='Escape' && el('search').value){event.preventDefault();el('search').value='';render();}
+});
+document.addEventListener('keydown',event=>{
+ if((event.metaKey||event.ctrlKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='f'&&!document.querySelector('dialog[open]')){
+  event.preventDefault();el('search').focus();el('search').select();
+ }
+});
 for(const [id,value] of [['filter-all',false],['filter-unread',true]])el(id).onclick=()=>{unreadOnly=value;el('filter-all').setAttribute('aria-pressed',String(!value));el('filter-unread').setAttribute('aria-pressed',String(value));render();};
 el('density').onclick=()=>{const compact=document.body.classList.toggle('compact');el('density').setAttribute('aria-label',compact?'Use comfortable message spacing':'Use compact message spacing');};
 el('refresh').onclick=()=>demo?notice('Sample mail; changes reset on reload.'):refreshAccounts();

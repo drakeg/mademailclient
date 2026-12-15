@@ -29,3 +29,5 @@ N04b pagination: individual folders load older UID pages, deduplicate and preser
 N04b background refresh: opt-in session-only five-minute inbox polling, deferred during reading, account settings and queued requests. Incremental sync and mutations remain open.
 
 Competitive benchmark: MailCraft (UCSLabs/mailcraft), feature inspiration only, no code copied. Prioritize offline cache, incremental sync, structured search, conversation threading, undo and shared command registry. Keep functional Electron installation until native parity. Structured loaded-mail search implemented in Electron; server search and cross-folder scope remain open.
+
+Structured search packaging repair: allowlist shared module and regression-check renderer imports. Add Ctrl/Cmd+F focus and Escape to clear search.
