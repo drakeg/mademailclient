@@ -1,3 +1,4 @@
+import {compileMailSearch} from '/packages/core/mail-search.mjs';
 import {createAttachmentView} from '/apps/web/attachments.mjs';
 import {reconcileMessage,patchMessageFlags} from '/packages/core/message-state.mjs';
 document.documentElement.dataset.shell = window.desktopMail?.isDesktop ? 'desktop' : 'browser';
@@ -59,7 +60,7 @@ function inView(m,target=view){
  if(target==='flagged')return m.flagged&&!['trash','junk'].includes(roleOf(m));
  return m.folder===target;
 }
-function visibleMessages(){const term=el('search').value.toLowerCase();return messages.filter(m=>inView(m)&&(!unreadOnly||m.unread)&&[m.from,m.subject,m.body].some(v=>v.toLowerCase().includes(term)));}
+function visibleMessages(){const matches=compileMailSearch(el('search').value);return messages.filter(m=>inView(m)&&(!unreadOnly||m.unread)&&matches(m));}
 function notice(value){el('notice').textContent=value;el('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>{el('notice').hidden=true;},4500);}
 function renderReader(visible){
  const m=visible.find(m=>m.id===selectedId);el('reader').replaceChildren();
@@ -90,6 +91,14 @@ function render(){
 }
 document.querySelectorAll('[data-view]').forEach(b=>b.onclick=async()=>{view=b.dataset.view;selectedId=null;render();await loadSelectedBody(true);});
 el('search').oninput=render;
+el('search').addEventListener('keydown',event=>{
+ if(event.key==='Escape' && el('search').value){event.preventDefault();el('search').value='';render();}
+});
+document.addEventListener('keydown',event=>{
+ if((event.metaKey||event.ctrlKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='f'&&!document.querySelector('dialog[open]')){
+  event.preventDefault();el('search').focus();el('search').select();
+ }
+});
 for(const [id,value] of [['filter-all',false],['filter-unread',true]])el(id).onclick=()=>{unreadOnly=value;el('filter-all').setAttribute('aria-pressed',String(!value));el('filter-unread').setAttribute('aria-pressed',String(value));render();};
 el('density').onclick=()=>{const compact=document.body.classList.toggle('compact');el('density').setAttribute('aria-label',compact?'Use comfortable message spacing':'Use compact message spacing');};
 el('refresh').onclick=()=>demo?notice('Sample mail; changes reset on reload.'):refreshAccounts();
