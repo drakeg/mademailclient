@@ -271,7 +271,11 @@ impl eframe::App for MadeMail {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(12.0);
-                    let all = ui.selectable_label(self.scope == Scope::AllInboxes, "All Inboxes");
+                    let all = ui.selectable_label(
+                        self.scope == Scope::AllInboxes,
+                        self.mailbox
+                            .navigation_label(&Scope::AllInboxes, "All Inboxes"),
+                    );
                     self.folders.push(all.id);
                     if all.clicked() {
                         self.scope = Scope::AllInboxes;
@@ -284,7 +288,8 @@ impl eframe::App for MadeMail {
                         let scope = Scope::Inbox(account.id.clone());
                         let inbox = ui.selectable_label(
                             self.scope == scope,
-                            format!("Inbox — {}", account.label),
+                            self.mailbox
+                                .navigation_label(&scope, &format!("Inbox — {}", account.label)),
                         );
                         self.folders.push(inbox.id);
                         if inbox.clicked() {
@@ -303,7 +308,10 @@ impl eframe::App for MadeMail {
                                 };
                                 let row = ui.add_enabled(
                                     folder.selectable,
-                                    egui::Button::new(&folder.label).selected(self.scope == scope),
+                                    egui::Button::new(
+                                        self.mailbox.navigation_label(&scope, &folder.label),
+                                    )
+                                    .selected(self.scope == scope),
                                 );
                                 if folder.selectable {
                                     self.folders.push(row.id);
@@ -351,11 +359,16 @@ impl eframe::App for MadeMail {
                     .filtered(&self.scope, &self.search, self.unread_only)
                     .len();
                 ui.label(format!("{count} matching loaded messages"));
-                if !self.sample
-                    && self.scope != Scope::AllInboxes
-                    && ui.button("Load older messages").clicked()
-                {
-                    self.receiving.load_older(&self.scope);
+                if !self.sample && self.scope != Scope::AllInboxes {
+                    let reason = self.receiving.older_unavailable(&self.scope);
+                    let button =
+                        ui.add_enabled(reason.is_none(), egui::Button::new("Load older messages"));
+                    if let Some(reason) = reason {
+                        button.on_disabled_hover_text(reason);
+                        ui.label(reason);
+                    } else if button.clicked() {
+                        self.receiving.load_older(&self.scope);
+                    }
                 }
                 if count == 0 {
                     ui.label("No matching loaded messages. Clear filters or load a folder.");
