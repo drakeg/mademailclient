@@ -4,16 +4,21 @@
 Use fictional fixtures only. The app cannot connect accounts or send mail. Test builds are unsigned. Do not disable OS security protections; if the OS blocks a build, record the message and stop that installation test. Signing/notarization is a separate release gate. Use a spare Mac/user profile or disposable Windows VM rather than a daily work environment. Snapshot the VM first; keep shared folders, clipboard and personal credentials out of the VM.
 
 ## Automated checks
-With Node 22+ and pnpm 11 installed:
+With Node 22+ and the pinned pnpm version from package.json installed (CI uses Node 22 and 24):
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm audit --prod --audit-level=high
 pnpm run check
 pnpm test
 pnpm desktop:pack
 ```
 
 Run `pnpm desktop:smoke "<path-to-packaged-executable>"` on the same platform/architecture as the bundle. The runner creates and removes a temporary app profile, enforces a timeout and requires an explicit success marker. It verifies renderer isolation, native menu presence, bundled UI load, account filtering, search/empty state and rule preview. It is not an installer test. Keep stdout/stderr and record failures as failures.
+
+## HTML parser dependency safety
+
+The temporary pnpm overrides upgrade both mailparser HTML parsing paths from htmlparser2 10.1.0 to 12.0.0 and pin domutils 4.1.0 to address GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr. Updating the parser as a unit keeps its DOM handler dependencies compatible. The changed parser stack uses MIT and BSD-2-Clause licenses. Remove the overrides once upstream mailparser and html-to-text resolve to patched versions; rerun the production audit, the HTML-only MIME conversion regression, and the packaged-app smoke checks before removing them.
 
 ## Manual installation acceptance
 For each Mac architecture and Windows x64, record OS version, app version, commit, installer SHA-256, tester and date in docs/releases/alpha-acceptance.md.

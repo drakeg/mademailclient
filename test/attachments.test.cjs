@@ -13,6 +13,25 @@ test('received MIME exposes text and attachment metadata without transferring by
  assert.match(content.text,/Fictional invoice/);assert.equal(content.attachments[0].content.toString(),'Hello\u0000attachment\n');
  const view=publicContent(content);assert.equal(view.attachments[0].filename,'invoice.txt');assert.equal(view.attachments[0].size,17);assert.match(view.attachments[0].digest,/^[a-f0-9]{64}$/);assert.equal(view.attachments[0].content,undefined);assert.equal(JSON.stringify(view).includes('SGVsbG8'),false);
 });
+test('HTML-only messages convert nested markup, entities and links to plain text',async()=>{
+ const source=Buffer.from([
+  'From: sender@example.com','To: owner@example.com','MIME-Version: 1.0',
+  'Content-Type: text/html; charset=utf-8','','<html><body><h1>Invoice &amp; receipt</h1>',
+  '<p>Payment <strong>received</strong>.</p><ul><li>Item one</li><li>Item two</li></ul>',
+  '<p><a href="https://example.com/invoice">View invoice</a></p></body></html>'
+ ].join('\r\n'));
+ const content=await readMessageContent({},ref,{withMailbox:mailbox({source,size:source.length})});
+ const view=publicContent(content);
+ assert.match(view.text,/Invoice & receipt/i);
+ assert.match(view.text,/Payment received/);
+ assert.match(view.text,/Item one/);
+ assert.match(view.text,/Item two/);
+ assert.match(view.text,/View invoice/);
+ assert.match(view.text,/https:\/\/example\.com\/invoice/);
+ assert.doesNotMatch(view.text,/<(?:strong|a|html)\b/i);
+ assert.deepEqual(view.attachments,[]);
+ assert.deepEqual(Object.keys(view).sort(),['attachments','text']);
+});
 test('stale, missing and oversized sources fail before parsing partial MIME',async()=>{
  await assert.rejects(readMessageContent({},ref,{withMailbox:mailbox({validity:'13'})}),e=>e.publicCode==='STALE_MESSAGE');
  await assert.rejects(readMessageContent({},ref,{withMailbox:mailbox({size:MAX_SOURCE+1})}),e=>e.publicCode==='MESSAGE_TOO_LARGE');
