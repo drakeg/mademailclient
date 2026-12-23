@@ -192,8 +192,8 @@ importers:
         specifier: 3.15.7
         version: 3.15.7
       nodemailer:
-        specifier: 10.6.7
-        version: 10.6.7
+        specifier: 10.6.10
+        version: 10.6.10
     devDependencies:
       electron:
         specifier: 45.8.2
