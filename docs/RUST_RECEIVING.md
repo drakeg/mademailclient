@@ -1,6 +1,6 @@
-# Rust read-only receiving (N04a)
+# Rust receiving and message triage (N04a–N04c)
 
-This is the first receive path for the Rust evaluation, not full mail-client parity. Existing Release installers remain the Electron application. No existing profile is opened or migrated. No Mailcraft code or assets are used.
+This is the receive and reversible flag path for the Rust evaluation, not full mail-client parity. Existing Release installers remain the Electron application. No existing profile is opened or migrated. No Mailcraft code or assets are used.
 
 ## User flow
 
@@ -8,7 +8,7 @@ Startup is empty and does not read credentials or connect. File → Add Account�
 
 The sidebar contains All Inboxes, account Inboxes and the server's other folders. Nonselectable hierarchy parents are disabled. Opening a folder loads its newest 50 messages; All Inboxes combines the loaded Inbox pages. Select a message to retrieve its text. Mailbox → Refresh Current Folder refreshes the selected folder or all explicitly loaded inboxes. Load older messages in an individual folder retrieves up to 50 additional headers by UID, with a 1,000-message session cap per folder. Refresh resets pagination to the newest page. Search covers loaded headers only. Large UID search responses may exceed protocol safety limits; optional session-only auto-refresh polls loaded inboxes every five minutes when idle. It is off by default, defers while reading or configuring accounts, and resets inbox pagination. Incremental synchronization is not implemented.
 
-Reading uses `EXAMINE`, header `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]`, and `UID FETCH … BODY.PEEK[]`. No read flags are written: unread badges reflect received server flags, even after opening a message. Reply, forward, sending, read/unread changes, Junk, delete, rules and purge remain disabled in the Rust app. They are later migration slices, not implied by successful sign-in or receiving.
+Reading uses `EXAMINE`, header `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]`, and `UID FETCH … BODY.PEEK[]`. Opening mail still does not write read flags. Explicit Mark Read/Unread and Star/Unstar commands can change those two flags; badges update only after confirmation. Reply, forward, sending, Junk, delete, rules and purge remain disabled in the Rust app. They are later migration slices, not implied by successful sign-in or receiving.
 
 `--sample` opens invented mail without reading credentials. `--account-fixture` additionally enables temporary synthetic account settings, and blocks both verification and receiving at runtime. Never enter real credentials in either test workflow. Synthetic tests do not open existing profiles or accounts.
 
@@ -41,3 +41,12 @@ Refresh All Inboxes queues each explicitly loaded account in deterministic order
 Unread navigation counts: All Inboxes, account Inboxes and cached folders show “N loaded unread” when positive. Counts include only cached headers, ignore search/unread filters, and update as cached pages are replaced or accounts removed. No badge is shown for zero or unloaded folders; this does not assert that the server folder is empty. Live message opening still leaves server read flags unchanged.
 
 Pagination availability: older-message loading is disabled while mail work is queued/running, before a folder has loaded headers, at the 1,000-header cap, after UID 1 is reached or after a confirmed empty older page. A visible explanation accompanies the disabled command. Repeated requests cannot replace pending pagination. Exhaustion is scoped to account/folder and clears when that cached page is refreshed/evicted or the account removed; transient errors do not mark a folder exhausted.
+
+
+## N04c — explicit reversible triage
+
+Message menu and reader actions mark a selected message read/unread or starred/unstarred. Starred-only filtering combines with unread and loaded-header search. Unified list rows and the reader identify the owning account; actions target that account only. Sample mode changes fictional state locally; live mode sends only an explicit selected-message request.
+
+The worker requires the exact folder and UIDVALIDITY, an explicit READ-WRITE SELECT response and PERMANENTFLAGS support for the requested system flag. It uses UID STORE +FLAGS.SILENT or -FLAGS.SILENT for only Seen or Flagged, then UID FETCH (UID FLAGS) to confirm the requested state. No other flags, message bodies, or deletion commands are written. If a write cannot be confirmed (including a disconnect), it is not retried, the UI shows the failure, and further flag actions for that message require a folder refresh. The operation is serialized with receive work and its result is not discarded merely because selection changes. Account removal invalidates the cached identity. Opening mail remains a read-only PEEK operation.
+
+Evidence: scripted IMAP responses test exact write commands, preservation of unrelated flags, wrong UID, read-only and replaced folders, unsupported flags, failure after submission, and no automatic retry. State tests cover account-scoped updates, selection changes, duplicate dispatch and refresh after uncertainty. This does not implement a persistent mutation journal, MOVE, SMTP sending, offline sync or provider acceptance; the existing desktop app remains available.

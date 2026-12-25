@@ -1,11 +1,26 @@
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub struct NativeMenus {
     _menu: muda::Menu,
+    read: muda::MenuItem,
+    star: muda::MenuItem,
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub struct NativeMenus;
 
 impl NativeMenus {
+    pub fn update_message(&self, enabled: bool, unread: bool, flagged: bool) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            self.read
+                .set_text(if unread { "Mark Read" } else { "Mark Unread" });
+            self.star.set_text(if flagged { "Unstar" } else { "Star" });
+            self.read.set_enabled(enabled);
+            self.star.set_enabled(enabled);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = (enabled, unread, flagged);
+    }
+
     pub fn install(
         _cc: &eframe::CreationContext<'_>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -73,6 +88,11 @@ impl NativeMenus {
                 &MenuItem::new("Empty Deleted Items…", false, None),
             ])?;
             menu.append(&mailbox)?;
+            let message = Submenu::new("Message", true);
+            let read = MenuItem::with_id("toggle-read", "Mark Read", false, None);
+            let star = MenuItem::with_id("toggle-star", "Star", false, None);
+            message.append_items(&[&read, &star])?;
+            menu.append(&message)?;
             let window = Submenu::new("Window", true);
             window.append_items(&[
                 &PredefinedMenuItem::minimize(None),
@@ -96,7 +116,11 @@ impl NativeMenus {
                     return Err("Expected a Win32 window".into());
                 }
             }
-            Ok(Self { _menu: menu })
+            Ok(Self {
+                _menu: menu,
+                read,
+                star,
+            })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         Ok(Self)

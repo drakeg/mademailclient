@@ -43,6 +43,7 @@ pub struct Message {
     pub body: String,
     pub folder: String,
     pub unread: bool,
+    pub flagged: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -82,6 +83,18 @@ impl Mailbox {
             })
             .collect()
     }
+    pub fn triage(
+        &self,
+        scope: &Scope,
+        query: &str,
+        unread_only: bool,
+        flagged_only: bool,
+    ) -> Vec<&Message> {
+        self.filtered(scope, query, unread_only)
+            .into_iter()
+            .filter(|m| !flagged_only || m.flagged)
+            .collect()
+    }
     /// Count unread headers in memory, independent of the current search/filter.
     /// This is not a server-wide unread total.
     pub fn loaded_unread(&self, scope: &Scope) -> usize {
@@ -110,9 +123,9 @@ impl Mailbox {
                 Account { id: "sample-b".into(), label: "sam@example.invalid".into() },
             ],
             messages: vec![
-                Message { key: MessageKey { account: "sample-a".into(), id: 1 }, sender: "Morgan".into(), subject: "Welcome to Made Mail".into(), body: "This is the original Rust desktop foundation for Made Mail.\n\nThis window uses fictional mail only. Your existing accounts and messages have not been opened.\n\nChoose an account’s Inbox or All Inboxes on the left.".into(), folder: "INBOX".into(), unread: true },
-                Message { key: MessageKey { account: "sample-b".into(), id: 1 }, sender: "Jamie".into(), subject: "One inbox, multiple accounts".into(), body: "Both sample accounts appear in All Inboxes. Individual account folders remain available.\n\nThis fictional sample does not use a network connection. Read-only receiving is available separately through Accounts; sending and deletion are not yet connected.".into(), folder: "INBOX".into(), unread: true },
-                Message { key: MessageKey { account: "sample-a".into(), id: 2 }, sender: "Alex".into(), subject: "Sent fixture".into(), body: "Not an Inbox message.".into(), folder: "Sent".into(), unread: false },
+                Message { key: MessageKey { account: "sample-a".into(), id: 1 }, sender: "Morgan".into(), subject: "Welcome to Made Mail".into(), body: "This is the original Rust desktop foundation for Made Mail.\n\nThis window uses fictional mail only. Your existing accounts and messages have not been opened.\n\nChoose an account’s Inbox or All Inboxes on the left.".into(), folder: "INBOX".into(), unread: true, flagged: false },
+                Message { key: MessageKey { account: "sample-b".into(), id: 1 }, sender: "Jamie".into(), subject: "One inbox, multiple accounts".into(), body: "Both sample accounts appear in All Inboxes. Individual account folders remain available.\n\nThis fictional sample does not use a network connection. Read-only receiving is available separately through Accounts; sending and deletion are not yet connected.".into(), folder: "INBOX".into(), unread: true, flagged: false },
+                Message { key: MessageKey { account: "sample-a".into(), id: 2 }, sender: "Alex".into(), subject: "Sent fixture".into(), body: "Not an Inbox message.".into(), folder: "Sent".into(), unread: false, flagged: false },
             ],
         }
     }
@@ -220,5 +233,34 @@ mod navigation_count_tests {
             }),
             0
         );
+    }
+}
+
+#[cfg(test)]
+mod triage_tests {
+    use super::*;
+    #[test]
+    fn starred_and_unread_filters_combine_with_account_scope() {
+        let mut mailbox = Mailbox::sample();
+        mailbox.messages[0].flagged = true;
+        mailbox.messages[2].flagged = true;
+        assert_eq!(
+            mailbox
+                .triage(&Scope::AllInboxes, "Morgan", true, true)
+                .len(),
+            1
+        );
+        assert!(
+            mailbox
+                .triage(&Scope::Inbox("sample-b".into()), "", false, true)
+                .is_empty()
+        );
+        mailbox.messages[0].unread = false;
+        assert!(
+            mailbox
+                .triage(&Scope::AllInboxes, "", true, true)
+                .is_empty()
+        );
+        assert_eq!(mailbox.triage(&Scope::AllInboxes, "", false, true).len(), 1);
     }
 }

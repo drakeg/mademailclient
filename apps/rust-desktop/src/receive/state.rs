@@ -1,5 +1,5 @@
 //! One receive worker, replaceable selection and bounded account refresh queue; UI IDs never serve as IMAP UIDs.
-use super::{Folder, Page, Reference};
+use super::{FlagChange, Flags, Folder, Page, Reference};
 use crate::accounts;
 use made_mail_core::{Account, Mailbox, Message, MessageKey};
 use std::{
@@ -21,18 +21,24 @@ enum Request {
         key: MessageKey,
         reference: Reference,
     },
+    Flag {
+        key: MessageKey,
+        reference: Reference,
+        change: FlagChange,
+    },
 }
 impl Request {
     fn account(&self) -> &str {
         match self {
             Self::Page { account, .. } | Self::Older { account, .. } => account,
-            Self::Body { key, .. } => &key.account,
+            Self::Body { key, .. } | Self::Flag { key, .. } => &key.account,
         }
     }
 }
 enum Answer {
     Page(Page),
     Body(String),
+    Flags(Flags),
 }
 struct Pending {
     generation: u64,
@@ -50,6 +56,8 @@ pub struct Receiving {
     generation: u64,
     next_id: u64,
     exhausted: HashSet<(String, String)>,
+    uncertain: HashSet<MessageKey>,
+    pub action_status: String,
 }
 impl Receiving {
     pub fn load_account(&mut self, id: String, label: String) {
@@ -83,7 +91,33 @@ impl Receiving {
             && self.queued.is_none()
             && self.refresh_queue.is_empty()
     }
+    pub fn flag_unavailable(&self, key: &MessageKey) -> Option<&'static str> {
+        if !self.references.contains_key(key) {
+            Some("Select a loaded server message.")
+        } else if self.uncertain.contains(key) {
+            Some("Refresh this folder to confirm its flags before changing them again.")
+        } else if self.worker.is_some() || self.queued.is_some() || !self.refresh_queue.is_empty() {
+            Some("Wait for the current mail operation.")
+        } else {
+            None
+        }
+    }
+    pub fn flag(&mut self, key: &MessageKey, change: FlagChange) {
+        if self.flag_unavailable(key).is_none()
+            && let Some(reference) = self.references.get(key).cloned()
+        {
+            self.enqueue(Request::Flag {
+                key: key.clone(),
+                reference,
+                change,
+            });
+            self.action_status = "Changing message flag on server…".into();
+        }
+    }
     pub fn refresh(&mut self, scope: &made_mail_core::Scope) {
+        if matches!(self.queued, Some(Request::Flag { .. })) {
+            return;
+        }
         match scope {
             made_mail_core::Scope::Inbox(account) => self.folder(account, "INBOX"),
             made_mail_core::Scope::Folder { account, path } => self.folder(account, path),
@@ -162,9 +196,14 @@ impl Receiving {
         self.exhausted.retain(|(account, _)| account != id);
         self.folders.remove(id);
         self.references.retain(|k, _| k.account != id);
+        self.uncertain.retain(|k| k.account != id);
         mailbox.accounts.retain(|a| a.id != id);
         mailbox.messages.retain(|m| m.key.account != id);
         if self.queued.as_ref().is_some_and(|r| r.account() == id) {
+            if matches!(self.queued, Some(Request::Flag { .. })) {
+                self.action_status =
+                    "Pending flag change cancelled because the account was removed.".into();
+            }
             self.queued = None;
         }
         self.refresh_queue.retain(|r| r.account() != id);
@@ -172,6 +211,9 @@ impl Receiving {
         self.generation += 1;
     }
     fn enqueue(&mut self, request: Request) {
+        if matches!(self.queued, Some(Request::Flag { .. })) {
+            return;
+        }
         self.generation += 1;
         self.refresh_queue.clear();
         self.queued = Some(request);
@@ -186,7 +228,11 @@ impl Receiving {
             let result = match worker.receiver.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Receiving stopped. Refresh to try again."))
+                    Some(Err(if matches!(worker.request, Request::Flag { .. }) {
+                        "Flag change not confirmed. Refresh this folder before trying again."
+                    } else {
+                        "Receiving stopped. Refresh to try again."
+                    }))
                 }
                 Err(mpsc::TryRecvError::Empty) => None,
             };
@@ -194,12 +240,33 @@ impl Receiving {
                 let Some(worker) = self.worker.take() else {
                     return;
                 };
-                if worker.generation == self.generation
+                if let Request::Flag { key, reference, .. } = &worker.request {
+                    // Selection changes do not hide a submitted write result. An account removed
+                    // in the meantime cannot be repopulated.
+                    if self.references.get(key) == Some(reference)
+                        && self.labels.contains_key(&key.account)
+                    {
+                        match result.and_then(|answer| self.apply(&worker.request, answer, mailbox))
+                        {
+                            Ok(()) => self.action_status = "Server confirmed message flags.".into(),
+                            Err(error) => {
+                                self.uncertain.insert(key.clone());
+                                self.action_status = error.into();
+                            }
+                        }
+                    } else {
+                        self.action_status =
+                            "Account or message changed during flag operation. Refresh to confirm."
+                                .into();
+                    }
+                } else if worker.generation == self.generation
                     && self.labels.contains_key(worker.request.account())
                 {
-                    match result.and_then(|answer|self.apply(&worker.request,answer,mailbox)) {
-                        Ok(())=>*status="Read-only mail loaded · up to 1,000 loaded messages per folder · server flags unchanged".into(),
-                        Err(error)=>*status=error.into(),
+                    match result.and_then(|answer| self.apply(&worker.request, answer, mailbox)) {
+                        Ok(()) => {
+                            *status = "Mail loaded · up to 1,000 loaded messages per folder".into()
+                        }
+                        Err(error) => *status = error.into(),
                     }
                 }
             }
@@ -230,6 +297,9 @@ impl Receiving {
                     Request::Older { cursor, .. } => {
                         super::older(&settings, cursor).map(Answer::Page)
                     }
+                    Request::Flag {
+                        reference, change, ..
+                    } => super::change_flag(&settings, reference, *change).map(Answer::Flags),
                     Request::Body { reference, .. } => {
                         super::body(&settings, reference).map(Answer::Body)
                     }
@@ -282,6 +352,8 @@ impl Receiving {
                     .collect();
                 mailbox.messages.retain(|m| keep(&m.key, &m.folder));
                 self.references.retain(|key, r| keep(key, &r.folder));
+                self.uncertain
+                    .retain(|key| self.references.contains_key(key));
                 if !mailbox.accounts.iter().any(|a| a.id == *account) {
                     mailbox.accounts.push(Account {
                         id: account.clone(),
@@ -318,6 +390,7 @@ impl Receiving {
                         body,
                         folder: folder.clone(),
                         unread: header.unread,
+                        flagged: header.flagged,
                     });
                 }
             }
@@ -374,8 +447,22 @@ impl Receiving {
                         body: "Select this message to load its text.".into(),
                         folder: cursor.folder.clone(),
                         unread: header.unread,
+                        flagged: header.flagged,
                     });
                 }
+            }
+            (Request::Flag { key, reference, .. }, Answer::Flags(flags)) => {
+                if self.references.get(key) != Some(reference) {
+                    return Err("Message changed. Refresh the folder.");
+                }
+                let message = mailbox
+                    .messages
+                    .iter_mut()
+                    .find(|m| &m.key == key)
+                    .ok_or("Message is no longer loaded.")?;
+                message.unread = flags.unread;
+                message.flagged = flags.flagged;
+                self.uncertain.remove(key);
             }
             (Request::Body { key, reference }, Answer::Body(body)) => {
                 if self.references.get(key) != Some(reference) {
@@ -411,6 +498,7 @@ mod tests {
                 sender: "Fixture".into(),
                 subject: folder.into(),
                 unread: true,
+                flagged: false,
             }],
         }
     }
@@ -692,5 +780,70 @@ mod tests {
         state.poll(&mut mail, &mut status, &eframe::egui::Context::default());
         assert!(mail.messages.is_empty());
         assert!(state.worker.is_none());
+    }
+
+    #[test]
+    fn flag_result_survives_selection_change_but_never_changes_another_account() {
+        let mut state = Receiving::default();
+        let mut mail = Mailbox {
+            accounts: vec![],
+            messages: vec![],
+        };
+        for id in ["a", "b"] {
+            state.labels.insert(id.into(), id.into());
+            let request = Request::Page {
+                account: id.into(),
+                folder: "INBOX".into(),
+                list: false,
+            };
+            assert!(
+                state
+                    .apply(&request, Answer::Page(page("INBOX")), &mut mail)
+                    .is_ok()
+            );
+        }
+        let key = mail.messages[0].key.clone();
+        let reference = state.references[&key].clone();
+        state.flag(&key, FlagChange::Read(true));
+        state.flag(&key, FlagChange::Star(true));
+        state.folder("b", "INBOX");
+        let Some(request @ Request::Flag { .. }) = state.queued.take() else {
+            panic!("write lost")
+        };
+        let (tx, receiver) = mpsc::channel();
+        state.worker = Some(Pending {
+            generation: state.generation,
+            request,
+            receiver,
+        });
+        state.generation += 1;
+        assert!(
+            tx.send(Ok(Answer::Flags(Flags {
+                unread: false,
+                flagged: true
+            })))
+            .is_ok()
+        );
+        let mut status = String::new();
+        state.poll(&mut mail, &mut status, &eframe::egui::Context::default());
+        assert!(!mail.messages[0].unread);
+        assert!(mail.messages[0].flagged);
+        assert!(mail.messages[1].unread);
+        assert!(!mail.messages[1].flagged);
+        assert_eq!(state.references[&key], reference);
+        assert!(state.action_status.contains("confirmed"));
+        state.uncertain.insert(key.clone());
+        assert!(state.flag_unavailable(&key).is_some());
+        let request = Request::Page {
+            account: "a".into(),
+            folder: "INBOX".into(),
+            list: false,
+        };
+        assert!(
+            state
+                .apply(&request, Answer::Page(page("INBOX")), &mut mail)
+                .is_ok()
+        );
+        assert!(state.flag_unavailable(&key).is_none());
     }
 }
