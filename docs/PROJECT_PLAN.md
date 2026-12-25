@@ -170,3 +170,7 @@ Implemented for review with explicit connection consent, trusted transport reuse
 ### N04b — loaded-message triage (partial)
 
 Local header search and unread filtering improve triage of loaded folders without additional network requests. Regression coverage checks scope, case handling and unread state. Server-side search, pagination, mutation journal and platform runtime acceptance remain open.
+
+### N04c — native message triage (under review)
+
+Explicit UID-scoped read/unread and star/unstar, server confirmation, uncertain-outcome refresh gate, combined starred/unread filter, account context and native Message menu are implemented with synthetic tests. Opening a live message stays read-only. MOVE/Junk/Trash, send, durable drafts, synchronization, OAuth and installer cutover remain open; no real account used.

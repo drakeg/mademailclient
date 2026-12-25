@@ -19,6 +19,7 @@ struct MadeMail {
     scroll_to: Option<MessageKey>,
     search: String,
     unread_only: bool,
+    flagged_only: bool,
     auto_refresh: bool,
     next_refresh: std::time::Instant,
 }
@@ -46,7 +47,7 @@ impl MadeMail {
             status: if sample {
                 "FICTIONAL SAMPLE · no mail connections"
             } else {
-                "Rust read-only evaluation · add an account through File → Add Account"
+                "Rust evaluation · add an account through File → Add Account"
             }
             .into(),
             _menus: menus::NativeMenus::install(cc)?,
@@ -56,6 +57,7 @@ impl MadeMail {
             scroll_to: None,
             search: String::new(),
             unread_only: false,
+            flagged_only: false,
             auto_refresh: false,
             next_refresh: std::time::Instant::now(),
         })
@@ -67,6 +69,24 @@ impl MadeMail {
             self.mailbox.open(&key);
         }
         self.selected = Some(key);
+    }
+    fn flag_selected(&mut self, star: bool) {
+        let Some(key) = self.selected.clone() else {
+            return;
+        };
+        let Some(message) = self.mailbox.messages.iter_mut().find(|m| m.key == key) else {
+            return;
+        };
+        let change = if star {
+            receive::FlagChange::Star(!message.flagged)
+        } else {
+            receive::FlagChange::Read(message.unread)
+        };
+        if self.sample {
+            change.apply(message);
+        } else {
+            self.receiving.flag(&key, change);
+        }
     }
     fn keyboard(&mut self, ctx: &egui::Context) {
         let focus = ctx.memory(|memory| memory.focused());
@@ -128,7 +148,12 @@ impl MadeMail {
         if let Some(step) = step {
             let keys = self
                 .mailbox
-                .filtered(&self.scope, &self.search, self.unread_only)
+                .triage(
+                    &self.scope,
+                    &self.search,
+                    self.unread_only,
+                    self.flagged_only,
+                )
                 .iter()
                 .map(|m| m.key.clone())
                 .collect::<Vec<_>>();
@@ -167,6 +192,8 @@ impl eframe::App for MadeMail {
                     })
                 }),
                 "accounts" => self.accounts.open(&ctx),
+                "toggle-read" if !self.accounts.is_open() => self.flag_selected(false),
+                "toggle-star" if !self.accounts.is_open() => self.flag_selected(true),
                 "refresh" => {
                     self.receiving.refresh(&self.scope);
                     self.status = "Refresh requested for the current mailbox.".into();
@@ -240,6 +267,40 @@ impl eframe::App for MadeMail {
                         self.receiving.refresh(&self.scope);
                     }
                 });
+                ui.menu_button("Message", |ui| {
+                    if let Some(message) = self
+                        .mailbox
+                        .messages
+                        .iter()
+                        .find(|m| Some(&m.key) == self.selected.as_ref())
+                    {
+                        let enabled = !self.accounts.is_open()
+                            && (self.sample
+                                || self.receiving.flag_unavailable(&message.key).is_none());
+                        let read = ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(if message.unread {
+                                    "Mark Read"
+                                } else {
+                                    "Mark Unread"
+                                }),
+                            )
+                            .clicked();
+                        let star = ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(if message.flagged { "Unstar" } else { "Star" }),
+                            )
+                            .clicked();
+                        if read || star {
+                            self.flag_selected(star);
+                            ui.close();
+                        }
+                    } else {
+                        ui.label("Choose a message.");
+                    }
+                });
                 ui.menu_button("View", |ui| {
                     if ui.button("All Inboxes").clicked() {
                         self.scope = Scope::AllInboxes;
@@ -250,6 +311,9 @@ impl eframe::App for MadeMail {
         });
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.label(&self.status);
+            if !self.receiving.action_status.is_empty() {
+                ui.label(&self.receiving.action_status);
+            }
         });
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -258,7 +322,7 @@ impl eframe::App for MadeMail {
                 ui.label(if self.sample {
                     "Fictional sample"
                 } else {
-                    "Read-only evaluation"
+                    "Mail evaluation"
                 });
                 if !self.sample && ui.checkbox(&mut self.auto_refresh, "Auto-refresh inboxes (5 min)").on_hover_text("Session only. Refreshes loaded inboxes when idle; resets inbox pagination.").changed() {
                     self.next_refresh = std::time::Instant::now() + std::time::Duration::from_secs(300);
@@ -346,17 +410,26 @@ impl eframe::App for MadeMail {
                     )
                     .changed();
                 let unread_changed = ui.checkbox(&mut self.unread_only, "Unread only").changed();
+                let flagged_changed = ui
+                    .checkbox(&mut self.flagged_only, "Starred only")
+                    .changed();
                 let cleared = ui.button("Clear filters").clicked();
                 if cleared {
                     self.search.clear();
                     self.unread_only = false;
+                    self.flagged_only = false;
                 }
-                if changed || unread_changed || cleared {
+                if changed || unread_changed || flagged_changed || cleared {
                     self.selected = None;
                 }
                 let count = self
                     .mailbox
-                    .filtered(&self.scope, &self.search, self.unread_only)
+                    .triage(
+                        &self.scope,
+                        &self.search,
+                        self.unread_only,
+                        self.flagged_only,
+                    )
                     .len();
                 ui.label(format!("{count} matching loaded messages"));
                 if !self.sample && self.scope != Scope::AllInboxes {
@@ -375,16 +448,28 @@ impl eframe::App for MadeMail {
                 }
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for message in
-                        self.mailbox
-                            .filtered(&self.scope, &self.search, self.unread_only)
-                    {
-                        let title = format!(
-                            "{}{}\n{}",
+                    for message in self.mailbox.triage(
+                        &self.scope,
+                        &self.search,
+                        self.unread_only,
+                        self.flagged_only,
+                    ) {
+                        let mut title = format!(
+                            "{}{}{}\n{}",
+                            if message.flagged { "★ " } else { "" },
                             if message.unread { "Unread · " } else { "" },
                             message.sender,
                             message.subject
                         );
+                        if self.scope == Scope::AllInboxes
+                            && let Some(account) = self
+                                .mailbox
+                                .accounts
+                                .iter()
+                                .find(|a| a.id == message.key.account)
+                        {
+                            title.push_str(&format!("\n{}", account.label));
+                        }
                         let row = ui
                             .push_id((&message.key.account, message.key.id), |ui| {
                                 ui.selectable_label(
@@ -429,6 +514,20 @@ impl eframe::App for MadeMail {
         if let Some(key) = opened {
             self.select(key);
         }
+        let selected = self
+            .mailbox
+            .messages
+            .iter()
+            .find(|m| Some(&m.key) == self.selected.as_ref());
+        let actionable = selected
+            .is_some_and(|m| self.sample || self.receiving.flag_unavailable(&m.key).is_none())
+            && !self.accounts.is_open();
+        self._menus.update_message(
+            actionable,
+            selected.is_some_and(|m| m.unread),
+            selected.is_some_and(|m| m.flagged),
+        );
+        let mut flag_action = None;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(14.0);
             if let Some(message) = self
@@ -441,8 +540,45 @@ impl eframe::App for MadeMail {
                     egui::Id::unique(("reader-text", &message.key.account, message.key.id));
                 ui.heading(&message.subject);
                 ui.label(format!("From: {}", message.sender));
+                if let Some(account) = self
+                    .mailbox
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == message.key.account)
+                {
+                    ui.label(format!("Account: {} · {}", account.label, message.folder));
+                }
                 ui.separator();
-                ui.horizontal(|ui| {
+                let reason = if self.accounts.is_open() {
+                    Some("Close account settings first.")
+                } else if self.sample {
+                    None
+                } else {
+                    self.receiving.flag_unavailable(&message.key)
+                };
+                ui.horizontal_wrapped(|ui| {
+                    let read = ui.add_enabled(
+                        reason.is_none(),
+                        egui::Button::new(if message.unread {
+                            "Mark read"
+                        } else {
+                            "Mark unread"
+                        }),
+                    );
+                    let star = ui.add_enabled(
+                        reason.is_none(),
+                        egui::Button::new(if message.flagged { "Unstar" } else { "Star" }),
+                    );
+                    if read.clicked() {
+                        flag_action = Some(false);
+                    }
+                    if star.clicked() {
+                        flag_action = Some(true);
+                    }
+                    if let Some(reason) = reason {
+                        read.on_disabled_hover_text(reason);
+                        star.on_disabled_hover_text(reason);
+                    }
                     for label in ["Reply", "Reply All", "Forward", "Junk", "Delete"] {
                         ui.add_enabled(false, egui::Button::new(label))
                             .on_disabled_hover_text(
@@ -468,6 +604,9 @@ impl eframe::App for MadeMail {
                 );
             }
         });
+        if let Some(star) = flag_action {
+            self.flag_selected(star);
+        }
         // Native menu clicks need servicing even when the window is otherwise idle.
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }

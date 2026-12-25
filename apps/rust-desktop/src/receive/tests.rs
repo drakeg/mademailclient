@@ -156,3 +156,103 @@ fn older_page_uses_uid_cursor_and_rejects_changed_validity() {
     assert!(headers_before(&mut changed, "INBOX", Some(&cursor)).is_err());
     assert!(!String::from_utf8_lossy(&changed.get_ref().output).contains("SEARCH"));
 }
+
+fn flag_reference() -> Reference {
+    Reference {
+        folder: "INBOX".into(),
+        validity: 42,
+        uid: 7,
+        size: 200,
+    }
+}
+fn select_writable() -> &'static str {
+    "* 2 EXISTS\r\n* OK [UIDVALIDITY 42] stable\r\n* OK [PERMANENTFLAGS (\\Seen \\Flagged)] allowed\r\nR001 OK [READ-WRITE] ready\r\n"
+}
+#[test]
+fn flag_writes_are_uid_scoped_absolute_and_confirmed() {
+    for (change, operation, flags, expected) in [
+        (
+            FlagChange::Read(true),
+            r"+FLAGS.SILENT (\Seen)",
+            r"\Seen \Flagged",
+            Flags {
+                unread: false,
+                flagged: true,
+            },
+        ),
+        (
+            FlagChange::Read(false),
+            r"-FLAGS.SILENT (\Seen)",
+            r"\Flagged",
+            Flags {
+                unread: true,
+                flagged: true,
+            },
+        ),
+        (
+            FlagChange::Star(true),
+            r"+FLAGS.SILENT (\Flagged)",
+            r"\Seen \Flagged",
+            Flags {
+                unread: false,
+                flagged: true,
+            },
+        ),
+        (
+            FlagChange::Star(false),
+            r"-FLAGS.SILENT (\Flagged)",
+            r"\Seen",
+            Flags {
+                unread: false,
+                flagged: false,
+            },
+        ),
+    ] {
+        let mut stream = script(&format!(
+            "{}R001 OK stored\r\n* 1 FETCH (UID 3 FLAGS ())\r\n* 2 FETCH (UID 7 FLAGS ({flags}))\r\nR001 OK fetched\r\n",
+            select_writable()
+        ));
+        assert_eq!(
+            change_flag_from(&mut stream, &flag_reference(), change),
+            Ok(expected)
+        );
+        let commands = String::from_utf8_lossy(&stream.get_ref().output);
+        assert_eq!(
+            commands,
+            format!(
+                "R001 SELECT \"INBOX\"\r\nR001 UID STORE 7 {operation}\r\nR001 UID FETCH 7 (UID FLAGS)\r\n"
+            )
+        );
+    }
+}
+#[test]
+fn flag_writes_refuse_read_only_and_replaced_or_unsupported_folders() {
+    for input in [
+        select_writable().replace("READ-WRITE", "READ-ONLY"),
+        select_writable().replace("UIDVALIDITY 42", "UIDVALIDITY 43"),
+        select_writable().replace(r"\Seen ", ""),
+        select_writable().replace(" [READ-WRITE]", ""),
+    ] {
+        let mut stream = script(&input);
+        assert!(change_flag_from(&mut stream, &flag_reference(), FlagChange::Read(true)).is_err());
+        assert!(!String::from_utf8_lossy(&stream.get_ref().output).contains("STORE"));
+    }
+}
+#[test]
+fn flag_writes_never_retry_or_claim_success_for_unconfirmed_updates() {
+    for suffix in [
+        "",
+        "R001 NO refused\r\n",
+        "R001 OK stored\r\n* 1 FETCH (UID 3 FLAGS (\\Seen))\r\nR001 OK fetched\r\n",
+        "R001 OK stored\r\n* 2 FETCH (UID 7 FLAGS ())\r\nR001 OK fetched\r\n",
+    ] {
+        let mut stream = script(&format!("{}{suffix}", select_writable()));
+        assert_eq!(
+            change_flag_from(&mut stream, &flag_reference(), FlagChange::Read(true)),
+            Err("Flag change not confirmed. Refresh this folder before trying again.")
+        );
+        let commands = String::from_utf8_lossy(&stream.get_ref().output);
+        assert_eq!(commands.matches("UID STORE").count(), 1);
+        assert!(!commands.contains("EXPUNGE"));
+    }
+}

@@ -1,4 +1,4 @@
-//! Explicit, read-only IMAP receiving. No STORE/MOVE/EXPUNGE or message submission.
+//! Explicit IMAP receiving and reversible single-message flag updates. No MOVE/EXPUNGE or submission.
 mod frame;
 use crate::accounts::Settings;
 use imap_proto::{
@@ -25,6 +25,7 @@ pub struct Header {
     pub sender: String,
     pub subject: String,
     pub unread: bool,
+    pub flagged: bool,
 }
 pub struct Page {
     pub folders: Option<Vec<Folder>>,
@@ -54,6 +55,128 @@ pub fn body(settings: &Settings, reference: &Reference) -> Result<String> {
     let mut reader = crate::verify::imap_reader(settings)?;
     body_from(&mut reader, reference)
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flags {
+    pub unread: bool,
+    pub flagged: bool,
+}
+impl Flags {
+    fn from(flags: &[std::borrow::Cow<'_, str>]) -> Self {
+        Self {
+            unread: !flags.iter().any(|f| f.eq_ignore_ascii_case(r"\Seen")),
+            flagged: flags.iter().any(|f| f.eq_ignore_ascii_case(r"\Flagged")),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub enum FlagChange {
+    Read(bool),
+    Star(bool),
+}
+impl FlagChange {
+    fn target(self) -> (&'static str, bool) {
+        match self {
+            Self::Read(value) => (r"\Seen", value),
+            Self::Star(value) => (r"\Flagged", value),
+        }
+    }
+    pub fn apply(self, message: &mut made_mail_core::Message) {
+        match self {
+            Self::Read(value) => message.unread = !value,
+            Self::Star(value) => message.flagged = value,
+        }
+    }
+    fn matches(self, flags: Flags) -> bool {
+        match self {
+            Self::Read(value) => flags.unread != value,
+            Self::Star(value) => flags.flagged == value,
+        }
+    }
+}
+pub fn change_flag(
+    settings: &Settings,
+    reference: &Reference,
+    change: FlagChange,
+) -> Result<Flags> {
+    let mut reader = crate::verify::imap_reader(settings)?;
+    change_flag_from(&mut reader, reference, change)
+}
+fn change_flag_from<S: Read + Write>(
+    reader: &mut BufReader<S>,
+    reference: &Reference,
+    change: FlagChange,
+) -> Result<Flags> {
+    if reference.uid == 0 || reference.validity == 0 {
+        return Err("Invalid message identity. Refresh the folder.");
+    }
+    let (flag, enable) = change.target();
+    let mut validity = None;
+    let mut writable = false;
+    let mut permanent = false;
+    for response in command(reader, &format!("SELECT {}", quote(&reference.folder)?))? {
+        match response {
+            R::Data { outcome, .. } | R::Done { outcome, .. } => match outcome.code {
+                Some(ResponseCode::UidValidity(n)) => {
+                    if validity.is_some_and(|old| old != n) {
+                        return Err("Server reported conflicting mailbox identities.");
+                    }
+                    validity = Some(n);
+                }
+                Some(ResponseCode::ReadWrite) => writable = true,
+                Some(ResponseCode::ReadOnly) => return Err("This folder is read-only."),
+                Some(ResponseCode::PermanentFlags(flags)) => {
+                    permanent = flags.iter().any(|f| f.eq_ignore_ascii_case(flag))
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if validity != Some(reference.validity) {
+        return Err("Mailbox identity changed. Refresh before changing flags.");
+    }
+    if !writable || !permanent {
+        return Err("Server did not confirm this flag can be changed permanently.");
+    }
+    // Absolute +/− operations preserve every unrelated flag. Never retry a lost response.
+    let uncertain = "Flag change not confirmed. Refresh this folder before trying again.";
+    let op = if enable {
+        "+FLAGS.SILENT"
+    } else {
+        "-FLAGS.SILENT"
+    };
+    command(
+        reader,
+        &format!("UID STORE {} {op} ({flag})", reference.uid),
+    )
+    .map_err(|_| uncertain)?;
+    let mut confirmed = None;
+    for response in command(reader, &format!("UID FETCH {} (UID FLAGS)", reference.uid))
+        .map_err(|_| uncertain)?
+    {
+        if let R::Fetch(_, attributes) = response {
+            let uid = attributes.iter().find_map(|a| {
+                if let A::Uid(uid) = a {
+                    Some(*uid)
+                } else {
+                    None
+                }
+            });
+            if uid == Some(reference.uid) {
+                for attr in attributes {
+                    if let A::Flags(flags) = attr {
+                        confirmed = Some(Flags::from(&flags));
+                    }
+                }
+            }
+        }
+    }
+    confirmed
+        .filter(|flags| change.matches(*flags))
+        .ok_or(uncertain)
+}
+
 fn command<S: Read + Write>(reader: &mut BufReader<S>, command: &str) -> Result<Vec<R<'static>>> {
     reader
         .get_mut()
@@ -76,7 +199,7 @@ fn command<S: Read + Write>(reader: &mut BufReader<S>, command: &str) -> Result<
         match &response {
             R::Done { tag, status, .. } => {
                 if tag.0 != "R001" || *status != Status::Ok {
-                    return Err("Server refused the mail request. No messages were changed.");
+                    return Err("Server refused the mail request.");
                 }
                 result.push(response.into_owned());
                 return Ok(result);
@@ -205,14 +328,12 @@ fn headers_before<S: Read + Write>(
             let mut uid = None;
             let mut size = None;
             let mut raw = None;
-            let mut unread = true;
+            let mut flag_state = None;
             for attr in attributes {
                 match attr {
                     A::Uid(n) => uid = Some(n),
                     A::Rfc822Size(n) => size = Some(n),
-                    A::Flags(flags) => {
-                        unread = !flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen"))
-                    }
+                    A::Flags(flags) => flag_state = Some(Flags::from(&flags)),
                     A::BodySection {
                         data: Some(data), ..
                     } => raw = Some(data),
@@ -220,7 +341,8 @@ fn headers_before<S: Read + Write>(
                 }
             }
             // Ignore unsolicited flag-only updates; never fabricate a message identity.
-            let (Some(uid), Some(size), Some(raw)) = (uid, size, raw) else {
+            let (Some(uid), Some(size), Some(raw), Some(flags)) = (uid, size, raw, flag_state)
+            else {
                 continue;
             };
             if cursor.is_some_and(|r| uid >= r.uid) {
@@ -250,7 +372,8 @@ fn headers_before<S: Read + Write>(
                 },
                 sender: display(sender, 512),
                 subject: display(parsed.subject().unwrap_or("(No subject)"), 1024),
-                unread,
+                unread: flags.unread,
+                flagged: flags.flagged,
             });
         }
     }

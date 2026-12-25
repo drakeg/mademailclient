@@ -2,7 +2,7 @@ name: Desktop installers
 on:
   workflow_dispatch:
   push:
-    branches: ['feat/**', main]
+    branches: ['feat/project-foundation', main]
     tags: ['v*-alpha.*']
   pull_request:
 permissions:
