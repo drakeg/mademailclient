@@ -18,7 +18,7 @@ Run `pnpm desktop:smoke "<path-to-packaged-executable>"` on the same platform/ar
 
 ## HTML parser dependency safety
 
-The temporary pnpm overrides upgrade both mailparser HTML parsing paths from htmlparser2 10.1.0 to 12.0.0 and pin domutils 4.1.0 to address GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr. Updating the parser as a unit keeps its DOM handler dependencies compatible. The changed parser stack uses MIT and BSD-2-Clause licenses. Remove the overrides once upstream mailparser and html-to-text resolve to patched versions; rerun the production audit, the HTML-only MIME conversion regression, and the packaged-app smoke checks before removing them.
+The temporary pnpm overrides upgrade both mailparser HTML parsing paths from htmlparser2 10.1.0 to 12.0.0 and pin domutils 4.1.2 to address GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr. Updating the parser as a unit keeps its DOM handler dependencies compatible. The changed parser stack uses MIT and BSD-2-Clause licenses. Remove the overrides once upstream mailparser and html-to-text resolve to patched versions; rerun the production audit, the HTML-only MIME conversion regression, and the packaged-app smoke checks before removing them.
 
 ## Manual installation acceptance
 For each Mac architecture and Windows x64, record OS version, app version, commit, installer SHA-256, tester and date in docs/releases/alpha-acceptance.md.
@@ -37,3 +37,12 @@ Use dedicated disposable accounts populated with synthetic messages. Start with 
 
 ## Release decision
 Build and smoke success permit a draft only. A maintainer reviews native installation results, known issues and signing status before publication. Public normal-use distribution requires signed Windows binaries and signed/notarized Mac packages. No automatic promotion is configured.
+
+
+## CI queue maintenance
+
+All pull requests retain Node 22/24 validation, native Rust builds and the four-platform Electron installer matrix. Push-triggered CI runs on the integration branches (feat/project-foundation and main) and alpha tags; topic branches are validated through pull requests, or workflow dispatch when needed. This avoids duplicate push + PR runs competing for macOS runners. Previously observed macOS failures were job cancellations with no executed steps or logs, not reproduced application failures. Renovate groups minor/patch updates by ecosystem, limits concurrent PRs to three and retains the existing npm release-age gate; major upgrades remain separately reviewable.
+
+The December 25 consolidation retains native triage and updates Mailparser, ImapFlow, Nodemailer (11.1.0 supersedes 10.6.11), domutils and keyring-core. Existing synthetic checks exercise the Nodemailer composer, outgoing attachments and STARTTLS refusal; local passes do not establish real provider acceptance.
+
+Local validation: frozen installation and production audit passed; 113 JS tests, 51 Rust tests (one opt-in native-store test ignored), formatting and Clippy passed. On Apple Silicon, an ad-hoc signed packaged app passed strict codesign and 54 synthetic smoke checks. DMG installation, other platforms on the consolidated commit and real mail remain unverified.
