@@ -14,4 +14,4 @@ minimumReleaseAgeExclude:
 # Upgrade the parser as a unit so domhandler and domelementtype stay compatible.
 overrides:
   htmlparser2@10.1.0: 12.0.0
-  domutils: 4.1.0
+  domutils: 4.1.2
