@@ -87,8 +87,8 @@
   },
   "dependencies": {
     "imapflow": "2.15.2",
-    "mailparser": "3.15.9",
-    "nodemailer": "11.1.0"
+    "mailparser": "3.15.12",
+    "nodemailer": "11.2.0"
   },
-  "packageManager": "pnpm@12.30.1"
+  "packageManager": "pnpm@12.31.0"
 }
