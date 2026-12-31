@@ -2,7 +2,7 @@
 
 Made Mail is moving toward a Rust desktop runtime without Electron or a webview. This branch starts an independent, original evaluation; **it is not yet a usable replacement email client**. No Mailcraft source or assets are used.
 
-The executable starts empty. Its Accounts menu saves settings in a separate OS credential namespace, tests sign-ins explicitly, and can load folders and recent messages through the [read-only receiving flow](RUST_RECEIVING.md). No Electron profile is accessed. Mac/Windows menus and window decorations remain native; Linux has an in-window menu. Mail-changing commands remain disabled. Use `--sample` for invented mail, or `--account-fixture` for invented mail plus temporary settings without network or OS credentials.
+The executable starts empty. Its Accounts menu saves settings in a separate OS credential namespace, tests sign-ins explicitly, and can load folders and recent messages through the [receiving and explicit triage flow](RUST_RECEIVING.md). No Electron profile is accessed. Mac/Windows menus and window decorations remain native; Linux has an in-window menu. Selected live messages support confirmed read/star changes and same-account Move to Folder; sending and permanent deletion remain disabled. Use `--sample` for invented mail, or `--account-fixture` for invented mail plus temporary settings without network or OS credentials.
 
 ## Development
 

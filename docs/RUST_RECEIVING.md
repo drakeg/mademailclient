@@ -1,6 +1,6 @@
-# Rust receiving and message triage (N04a–N04c)
+# Rust receiving and message triage (N04a–N04d)
 
-This is the receive and reversible flag path for the Rust evaluation, not full mail-client parity. Existing Release installers remain the Electron application. No existing profile is opened or migrated. No Mailcraft code or assets are used.
+This is the receive, explicit flag and folder-movement path for the Rust evaluation, not full mail-client parity. Existing Release installers remain the Electron application. No existing profile is opened or migrated. No Mailcraft code or assets are used.
 
 ## User flow
 
@@ -8,7 +8,7 @@ Startup is empty and does not read credentials or connect. File → Add Account�
 
 The sidebar contains All Inboxes, account Inboxes and the server's other folders. Nonselectable hierarchy parents are disabled. Opening a folder loads its newest 50 messages; All Inboxes combines the loaded Inbox pages. Select a message to retrieve its text. Mailbox → Refresh Current Folder refreshes the selected folder or all explicitly loaded inboxes. Load older messages in an individual folder retrieves up to 50 additional headers by UID, with a 1,000-message session cap per folder. Refresh resets pagination to the newest page. Search covers loaded headers only. Large UID search responses may exceed protocol safety limits; optional session-only auto-refresh polls loaded inboxes every five minutes when idle. It is off by default, defers while reading or configuring accounts, and resets inbox pagination. Incremental synchronization is not implemented.
 
-Reading uses `EXAMINE`, header `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]`, and `UID FETCH … BODY.PEEK[]`. Opening mail still does not write read flags. Explicit Mark Read/Unread and Star/Unstar commands can change those two flags; badges update only after confirmation. Reply, forward, sending, Junk, delete, rules and purge remain disabled in the Rust app. They are later migration slices, not implied by successful sign-in or receiving.
+Reading uses `EXAMINE`, header `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]`, and `UID FETCH … BODY.PEEK[]`. Opening mail still does not write read flags. Explicit Mark Read/Unread and Star/Unstar commands can change those two flags; badges update only after confirmation. Move to Folder includes server-advertised Archive, Junk, Trash and Not Junk paths. Reply, forward, sending, rules and permanent purge remain disabled in the Rust app. They are later migration slices, not implied by successful sign-in or receiving.
 
 `--sample` opens invented mail without reading credentials. `--account-fixture` additionally enables temporary synthetic account settings, and blocks both verification and receiving at runtime. Never enter real credentials in either test workflow. Synthetic tests do not open existing profiles or accounts.
 
@@ -36,7 +36,7 @@ Synthetic protocol tests cover folder/encoded-header decoding, stable UID refere
 Mac GUI acceptance uses only fictional sample mail and the temporary account fixture. CI builds/test checks cover Mac, Windows and Linux; compilation is not proof of real-provider, accessibility or clean-machine runtime acceptance. No real account was connected for development validation. OAuth-only providers still require browser sign-in work and publisher registrations. Sending, mutation safety, richer receive/sync and installer cutover remain subsequent work.
 
 ### Unified refresh
-Refresh All Inboxes queues each explicitly loaded account in deterministic order, using one worker. Selecting a folder or message cancels remaining batch work. Refresh preserves stable message identities and the other cached folder; changed UIDVALIDITY invalidates old identities. The newest-50 limit and read-only server behavior remain.
+Refresh All Inboxes queues each explicitly loaded account in deterministic order, using one worker. Selecting a folder or message cancels remaining batch work. Refresh preserves stable message identities and the other cached folder; changed UIDVALIDITY invalidates old identities. The newest-50 refresh limit and read-only browsing remain.
 
 Unread navigation counts: All Inboxes, account Inboxes and cached folders show “N loaded unread” when positive. Counts include only cached headers, ignore search/unread filters, and update as cached pages are replaced or accounts removed. No badge is shown for zero or unloaded folders; this does not assert that the server folder is empty. Live message opening still leaves server read flags unchanged.
 
@@ -49,4 +49,12 @@ Message menu and reader actions mark a selected message read/unread or starred/u
 
 The worker requires the exact folder and UIDVALIDITY, an explicit READ-WRITE SELECT response and PERMANENTFLAGS support for the requested system flag. It uses UID STORE +FLAGS.SILENT or -FLAGS.SILENT for only Seen or Flagged, then UID FETCH (UID FLAGS) to confirm the requested state. No other flags, message bodies, or deletion commands are written. If a write cannot be confirmed (including a disconnect), it is not retried, the UI shows the failure, and further flag actions for that message require a folder refresh. The operation is serialized with receive work and its result is not discarded merely because selection changes. Account removal invalidates the cached identity. Opening mail remains a read-only PEEK operation.
 
-Evidence: scripted IMAP responses test exact write commands, preservation of unrelated flags, wrong UID, read-only and replaced folders, unsupported flags, failure after submission, and no automatic retry. State tests cover account-scoped updates, selection changes, duplicate dispatch and refresh after uncertainty. This does not implement a persistent mutation journal, MOVE, SMTP sending, offline sync or provider acceptance; the existing desktop app remains available.
+Evidence: scripted IMAP responses test exact write commands, preservation of unrelated flags, wrong UID, read-only and replaced folders, unsupported flags, failure after submission, and no automatic retry. State tests cover account-scoped updates, selection changes, duplicate dispatch and refresh after uncertainty. The N04c flag slice does not implement a persistent mutation journal, SMTP sending, offline sync or provider acceptance; the existing desktop app remains available.
+
+## N04d — native folder movement
+
+The Message menu and reader's Move to… dialog offer the selected message's same-account selectable folders. Server-advertised unique Archive, Junk and Trash roles have explicit action labels; restoring Junk to a listed Inbox is labeled Not Junk. No localized names are guessed; if a role is missing, use an explicitly listed custom folder. All/Flagged/Drafts/Sent and nonselectable destinations and sources are excluded, as are synthetic Inbox entries. Trash is a folder move, never an empty-folder or permanent deletion operation.
+
+Each explicit operation requires MOVE and UIDPLUS, re-lists both paths, verifies source READ-WRITE and UIDVALIDITY, checks the exact UID exists, and submits a single UID MOVE. A matching single-message COPYUID, confirmed source absence and destination UIDVALIDITY/UID presence are required before removing the cached source row. The destination is reloaded when opened. No COPY/STORE Deleted/EXPUNGE fallback, retry, or cross-account transfer exists. Incomplete confirmation leaves the cached message unchanged and blocks subsequent writes until refresh; refresh both folders before deciding whether another action is appropriate. Queued mutations cannot be replaced by navigation; completion is account and reference scoped.
+
+Scripted IMAP and state tests cover successful moves, unsupported capabilities, stale or read-only source, virtual/absent destinations, missing/wrong COPYUID, incomplete confirmation, navigation and account isolation. Real provider support and native UI acceptance remain unverified. Sending and drafts remain separate backlog work.

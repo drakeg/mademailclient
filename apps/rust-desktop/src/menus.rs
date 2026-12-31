@@ -3,12 +3,13 @@ pub struct NativeMenus {
     _menu: muda::Menu,
     read: muda::MenuItem,
     star: muda::MenuItem,
+    move_folder: muda::MenuItem,
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub struct NativeMenus;
 
 impl NativeMenus {
-    pub fn update_message(&self, enabled: bool, unread: bool, flagged: bool) {
+    pub fn update_message(&self, enabled: bool, unread: bool, flagged: bool, movable: bool) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.read
@@ -16,9 +17,10 @@ impl NativeMenus {
             self.star.set_text(if flagged { "Unstar" } else { "Star" });
             self.read.set_enabled(enabled);
             self.star.set_enabled(enabled);
+            self.move_folder.set_enabled(movable);
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = (enabled, unread, flagged);
+        let _ = (enabled, unread, flagged, movable);
     }
 
     pub fn install(
@@ -91,7 +93,8 @@ impl NativeMenus {
             let message = Submenu::new("Message", true);
             let read = MenuItem::with_id("toggle-read", "Mark Read", false, None);
             let star = MenuItem::with_id("toggle-star", "Star", false, None);
-            message.append_items(&[&read, &star])?;
+            let move_folder = MenuItem::with_id("move-folder", "Move to Folder…", false, None);
+            message.append_items(&[&read, &star, &move_folder])?;
             menu.append(&message)?;
             let window = Submenu::new("Window", true);
             window.append_items(&[
@@ -120,6 +123,7 @@ impl NativeMenus {
                 _menu: menu,
                 read,
                 star,
+                move_folder,
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
