@@ -1,4 +1,4 @@
-//! Explicit IMAP receiving and reversible single-message flag updates. No MOVE/EXPUNGE or submission.
+//! Explicit IMAP receiving and reversible single-message flag updates. Explicit UID MOVE; no permanent deletion or submission.
 mod frame;
 use crate::accounts::Settings;
 use imap_proto::{
@@ -11,6 +11,24 @@ pub struct Folder {
     pub path: String,
     pub label: String,
     pub selectable: bool,
+    pub role: FolderRole,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderRole {
+    Inbox,
+    Archive,
+    Junk,
+    Trash,
+    Custom,
+    Restricted,
+}
+impl Folder {
+    pub fn movable(&self) -> bool {
+        self.selectable && self.role != FolderRole::Restricted
+    }
+}
+pub fn same_folder(a: &str, b: &str) -> bool {
+    a == b || (a.eq_ignore_ascii_case("INBOX") && b.eq_ignore_ascii_case("INBOX"))
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference {
@@ -177,6 +195,125 @@ fn change_flag_from<S: Read + Write>(
         .ok_or(uncertain)
 }
 
+pub fn move_message(settings: &Settings, reference: &Reference, target: &Folder) -> Result<()> {
+    let mut reader = crate::verify::imap_reader(settings)?;
+    move_from(&mut reader, reference, target)
+}
+fn move_from<S: Read + Write>(
+    reader: &mut BufReader<S>,
+    reference: &Reference,
+    target: &Folder,
+) -> Result<()> {
+    use imap_proto::{Capability, rfc4315::UidSetMember};
+    if reference.uid == 0 || reference.validity == 0 || same_folder(&reference.folder, &target.path)
+    {
+        return Err("Invalid move identity or destination.");
+    }
+    let mut supports_move = false;
+    let mut supports_uidplus = false;
+    for response in command(reader, "CAPABILITY")? {
+        if let R::Capabilities(caps) = response {
+            for cap in caps {
+                if let Capability::Atom(name) = cap {
+                    supports_move |= name.eq_ignore_ascii_case("MOVE");
+                    supports_uidplus |= name.eq_ignore_ascii_case("UIDPLUS");
+                }
+            }
+        }
+    }
+    if !supports_move || !supports_uidplus {
+        return Err("Server must support MOVE and UIDPLUS. No copy/delete fallback is used.");
+    }
+    let list = listed_folders(reader)?;
+    if !list
+        .iter()
+        .any(|f| same_folder(&f.path, &reference.folder) && f.movable())
+        || !list.iter().any(|f| f == target && f.movable())
+    {
+        return Err(
+            "Source or destination is no longer available for moving mail. Refresh folders.",
+        );
+    }
+    let mut validity = None;
+    let mut writable = false;
+    for response in command(reader, &format!("SELECT {}", quote(&reference.folder)?))? {
+        if let R::Data { outcome, .. } | R::Done { outcome, .. } = response {
+            match outcome.code {
+                Some(ResponseCode::UidValidity(n)) => {
+                    if validity.is_some_and(|old| old != n) {
+                        return Err("Conflicting mailbox identities.");
+                    }
+                    validity = Some(n);
+                }
+                Some(ResponseCode::ReadWrite) => writable = true,
+                Some(ResponseCode::ReadOnly) => return Err("Source folder is read-only."),
+                _ => {}
+            }
+        }
+    }
+    if !writable || validity != Some(reference.validity) {
+        return Err("Source mailbox identity or write access changed. Refresh first.");
+    }
+    if search_uid(reader, reference.uid)? != vec![reference.uid] {
+        return Err("Message is no longer present. Refresh the folder.");
+    }
+    // Only this UID is moved. Never issue STORE Deleted, COPY or EXPUNGE as a fallback.
+    let uncertain = "Move not confirmed. Refresh the source and destination before trying again.";
+    let singleton = |members: &[UidSetMember]| match members {
+        [UidSetMember::Uid(n)] if *n != 0 => Some(*n),
+        [UidSetMember::UidRange(range)] if range.start() == range.end() && *range.start() != 0 => {
+            Some(*range.start())
+        }
+        _ => None,
+    };
+    let mut copied = None;
+    for response in command(
+        reader,
+        &format!("UID MOVE {} {}", reference.uid, quote(&target.path)?),
+    )
+    .map_err(|_| uncertain)?
+    {
+        if let R::Data { outcome, .. } | R::Done { outcome, .. } = response
+            && let Some(ResponseCode::CopyUid(v, src, dst)) = outcome.code
+        {
+            let dest_uid = singleton(&dst).ok_or(uncertain)?;
+            if v == 0
+                || singleton(&src) != Some(reference.uid)
+                || copied.is_some_and(|old| old != (v, dest_uid))
+            {
+                return Err(uncertain);
+            }
+            copied = Some((v, dest_uid));
+        }
+    }
+    let (dest_validity, dest_uid) = copied.ok_or(uncertain)?;
+    if !search_uid(reader, reference.uid)
+        .map_err(|_| uncertain)?
+        .is_empty()
+    {
+        return Err(uncertain);
+    }
+    let (validity, _) = examine(reader, &target.path).map_err(|_| uncertain)?;
+    if validity != dest_validity
+        || search_uid(reader, dest_uid).map_err(|_| uncertain)? != vec![dest_uid]
+    {
+        return Err(uncertain);
+    }
+    Ok(())
+}
+fn search_uid<S: Read + Write>(reader: &mut BufReader<S>, uid: u32) -> Result<Vec<u32>> {
+    let mut found = None;
+    for response in command(reader, &format!("UID SEARCH UID {uid}"))? {
+        if let R::MailboxData(M::Search(ids)) = response {
+            if found.is_some() {
+                return Err("Server returned ambiguous message search results.");
+            }
+            found = Some(ids);
+        }
+    }
+    found.ok_or("Server did not confirm message search results.")
+}
+
 fn command<S: Read + Write>(reader: &mut BufReader<S>, command: &str) -> Result<Vec<R<'static>>> {
     reader
         .get_mut()
@@ -223,7 +360,7 @@ fn quote(folder: &str) -> Result<String> {
         folder.replace('\\', "\\\\").replace('"', "\\\"")
     ))
 }
-fn folders<S: Read + Write>(reader: &mut BufReader<S>) -> Result<Vec<Folder>> {
+fn listed_folders<S: Read + Write>(reader: &mut BufReader<S>) -> Result<Vec<Folder>> {
     let mut folders = Vec::new();
     for response in command(reader, "LIST \"\" \"*\"")? {
         if let R::MailboxData(M::List(data)) = response {
@@ -231,16 +368,55 @@ fn folders<S: Read + Write>(reader: &mut BufReader<S>) -> Result<Vec<Folder>> {
                 return Err("This account exceeds the 512-folder evaluation limit.");
             }
             quote(&data.name)?;
-            if folders.iter().any(|f: &Folder| f.path == data.name) {
-                continue;
+            if folders
+                .iter()
+                .any(|f: &Folder| same_folder(&f.path, &data.name))
+            {
+                return Err("Server returned duplicate mailbox paths.");
             }
+            let attrs = &data.name_attributes;
+            let mut roles = Vec::new();
+            for (attr, role) in [
+                (NameAttribute::Archive, FolderRole::Archive),
+                (NameAttribute::Junk, FolderRole::Junk),
+                (NameAttribute::Trash, FolderRole::Trash),
+            ] {
+                if attrs.contains(&attr) {
+                    roles.push(role);
+                }
+            }
+            let role = if roles.len() > 1
+                || [
+                    NameAttribute::All,
+                    NameAttribute::Flagged,
+                    NameAttribute::Drafts,
+                    NameAttribute::Sent,
+                ]
+                .iter()
+                .any(|a| attrs.contains(a))
+            {
+                FolderRole::Restricted
+            } else if data.name.eq_ignore_ascii_case("INBOX") {
+                if roles.is_empty() {
+                    FolderRole::Inbox
+                } else {
+                    FolderRole::Restricted
+                }
+            } else {
+                roles.first().copied().unwrap_or(FolderRole::Custom)
+            };
             folders.push(Folder {
                 label: folder_label(&data.name)?,
                 path: data.name.into_owned(),
                 selectable: !data.name_attributes.contains(&NameAttribute::NoSelect),
+                role,
             });
         }
     }
+    Ok(folders)
+}
+fn folders<S: Read + Write>(reader: &mut BufReader<S>) -> Result<Vec<Folder>> {
+    let mut folders = listed_folders(reader)?;
     if !folders.iter().any(|f| f.path.eq_ignore_ascii_case("INBOX")) {
         if folders.len() == 512 {
             return Err("This account exceeds the 512-folder evaluation limit.");
@@ -251,6 +427,7 @@ fn folders<S: Read + Write>(reader: &mut BufReader<S>) -> Result<Vec<Folder>> {
                 path: "INBOX".into(),
                 label: "Inbox".into(),
                 selectable: true,
+                role: FolderRole::Restricted,
             },
         );
     }

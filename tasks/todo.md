@@ -38,3 +38,5 @@ Pagination availability: older-message loading is disabled while mail work is qu
 Validation: 46 Rust tests and all 109 JavaScript tests passed; one opt-in native-store test ignored. Formatting, clippy and JavaScript syntax checks passed. Synthetic state tests cover exhaustion/reset, account isolation, duplicate pending requests, UID 1 and the cache cap. Mac sample navigation remained functional and pagination remained hidden in fictional mode. Live disabled-state UI and provider acceptance remain unverified; no real accounts were opened.
 
 N04c: explicit read/unread and star/unstar, confirmed UID STORE + FETCH, account isolation, uncertainty gate and loaded starred filter. Implemented for review; provider and native runtime acceptance remain pending. Next: safe MOVE and role mapping, then sending and drafts.
+
+N04d: same-account native folder movement, role labels, strict UID MOVE + COPYUID and source/destination verification, uncertain-outcome gate. Implemented for review. Provider acceptance and native runtime checks remain outstanding. Next: draft composition and SMTP submission.

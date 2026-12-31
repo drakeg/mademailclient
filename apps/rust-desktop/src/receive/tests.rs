@@ -256,3 +256,75 @@ fn flag_writes_never_retry_or_claim_success_for_unconfirmed_updates() {
         assert!(!commands.contains("EXPUNGE"));
     }
 }
+
+fn archive_target() -> Folder {
+    Folder {
+        path: "Saved".into(),
+        label: "Saved".into(),
+        selectable: true,
+        role: FolderRole::Archive,
+    }
+}
+const MOVE_CAPS: &str = "* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\nR001 OK caps\r\n";
+const MOVE_LIST: &str =
+    "* LIST () \"/\" \"INBOX\"\r\n* LIST (\\Archive) \"/\" \"Saved\"\r\nR001 OK listed\r\n";
+const MOVE_SELECT: &str = "* OK [UIDVALIDITY 42] stable\r\nR001 OK [READ-WRITE] ready\r\n";
+const MOVE_EXISTS: &str = "* SEARCH 7\r\nR001 OK search\r\n";
+
+#[test]
+fn move_confirms_both_mailboxes_and_uses_only_one_uid() {
+    let mut stream = script(&format!(
+        "{MOVE_CAPS}{MOVE_LIST}{MOVE_SELECT}{MOVE_EXISTS}* OK [COPYUID 51 7 9] copied\r\n* 1 EXPUNGE\r\nR001 OK moved\r\n* SEARCH\r\nR001 OK absent\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 51] stable\r\nR001 OK [READ-ONLY] selected\r\n* SEARCH 9\r\nR001 OK found\r\n"
+    ));
+    assert_eq!(
+        move_from(&mut stream, &flag_reference(), &archive_target()),
+        Ok(())
+    );
+    let commands = String::from_utf8_lossy(&stream.get_ref().output);
+    assert_eq!(commands.matches("UID MOVE 7 \"Saved\"").count(), 1);
+    assert!(!commands.contains("UID COPY"));
+    assert!(!commands.contains("STORE"));
+    assert!(!commands.contains("EXPUNGE"));
+    assert!(commands.contains("UID SEARCH UID 9"));
+}
+#[test]
+fn move_refuses_unsafe_or_stale_targets_before_mutation() {
+    for responses in [
+        "* CAPABILITY IMAP4rev1 UIDPLUS\r\nR001 OK caps\r\n".to_string(),
+        format!(
+            "{MOVE_CAPS}* LIST () \"/\" \"INBOX\"\r\n* LIST (\\All) \"/\" \"Saved\"\r\nR001 OK listed\r\n"
+        ),
+        format!("{MOVE_CAPS}* LIST () \"/\" \"INBOX\"\r\nR001 OK listed\r\n"),
+        format!(
+            "{MOVE_CAPS}{MOVE_LIST}* OK [UIDVALIDITY 43] changed\r\nR001 OK [READ-WRITE] ready\r\n"
+        ),
+        format!(
+            "{MOVE_CAPS}{MOVE_LIST}* OK [UIDVALIDITY 42] stable\r\nR001 OK [READ-ONLY] ready\r\n"
+        ),
+        format!("{MOVE_CAPS}{MOVE_LIST}{MOVE_SELECT}* SEARCH\r\nR001 OK absent\r\n"),
+    ] {
+        let mut stream = script(&responses);
+        assert!(move_from(&mut stream, &flag_reference(), &archive_target()).is_err());
+        assert!(!String::from_utf8_lossy(&stream.get_ref().output).contains("UID MOVE"));
+    }
+}
+#[test]
+fn ambiguous_move_is_never_retried_or_falsely_confirmed() {
+    for reply in [
+        "",
+        "R001 OK moved without copyuid\r\n",
+        "R001 OK [COPYUID 51 8 9] wrong uid\r\n",
+        "R001 OK [COPYUID 51 7 9] moved\r\n* SEARCH 7\r\nR001 OK still present\r\n",
+        "R001 OK [COPYUID 51 7 9] moved\r\n* SEARCH\r\nR001 OK absent\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 52] changed\r\nR001 OK selected\r\n",
+    ] {
+        let mut stream = script(&format!(
+            "{MOVE_CAPS}{MOVE_LIST}{MOVE_SELECT}{MOVE_EXISTS}{reply}"
+        ));
+        assert!(move_from(&mut stream, &flag_reference(), &archive_target()).is_err());
+        let commands = String::from_utf8_lossy(&stream.get_ref().output);
+        assert_eq!(commands.matches("UID MOVE").count(), 1);
+        assert!(!commands.contains("STORE"));
+        assert!(!commands.contains("COPY"));
+        assert!(!commands.contains("EXPUNGE"));
+    }
+}
