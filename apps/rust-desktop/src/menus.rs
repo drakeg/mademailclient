@@ -4,12 +4,22 @@ pub struct NativeMenus {
     read: muda::MenuItem,
     star: muda::MenuItem,
     move_folder: muda::MenuItem,
+    reply: muda::MenuItem,
+    reply_all: muda::MenuItem,
+    forward: muda::MenuItem,
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub struct NativeMenus;
 
 impl NativeMenus {
-    pub fn update_message(&self, enabled: bool, unread: bool, flagged: bool, movable: bool) {
+    pub fn update_message(
+        &self,
+        enabled: bool,
+        unread: bool,
+        flagged: bool,
+        movable: bool,
+        replyable: bool,
+    ) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.read
@@ -18,9 +28,12 @@ impl NativeMenus {
             self.read.set_enabled(enabled);
             self.star.set_enabled(enabled);
             self.move_folder.set_enabled(movable);
+            self.reply.set_enabled(replyable);
+            self.reply_all.set_enabled(replyable);
+            self.forward.set_enabled(replyable);
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = (enabled, unread, flagged, movable);
+        let _ = (enabled, unread, flagged, movable, replyable);
     }
 
     pub fn install(
@@ -54,6 +67,12 @@ impl NativeMenus {
             }
             let file = Submenu::new("File", true);
             file.append_items(&[
+                &MenuItem::with_id(
+                    "compose",
+                    "New Message / Draft…",
+                    true,
+                    Some(Accelerator::new(command, Code::KeyN)),
+                ),
                 &MenuItem::with_id("accounts", "Add Account…", true, None),
                 &PredefinedMenuItem::close_window(None),
             ])?;
@@ -94,7 +113,18 @@ impl NativeMenus {
             let read = MenuItem::with_id("toggle-read", "Mark Read", false, None);
             let star = MenuItem::with_id("toggle-star", "Star", false, None);
             let move_folder = MenuItem::with_id("move-folder", "Move to Folder…", false, None);
-            message.append_items(&[&read, &star, &move_folder])?;
+            let reply = MenuItem::with_id("reply", "Reply", false, None);
+            let reply_all = MenuItem::with_id("reply-all", "Reply All", false, None);
+            let forward = MenuItem::with_id("forward", "Forward", false, None);
+            message.append_items(&[
+                &reply,
+                &reply_all,
+                &forward,
+                &PredefinedMenuItem::separator(),
+                &read,
+                &star,
+                &move_folder,
+            ])?;
             menu.append(&message)?;
             let window = Submenu::new("Window", true);
             window.append_items(&[
@@ -124,6 +154,9 @@ impl NativeMenus {
                 read,
                 star,
                 move_folder,
+                reply,
+                reply_all,
+                forward,
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]

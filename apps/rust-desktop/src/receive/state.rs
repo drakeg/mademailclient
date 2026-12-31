@@ -44,7 +44,7 @@ impl Request {
 }
 enum Answer {
     Page(Page),
-    Body(String),
+    Body(super::Opened),
     Flags(Flags),
     Moved,
 }
@@ -66,6 +66,7 @@ pub struct Receiving {
     exhausted: HashSet<(String, String)>,
     uncertain: HashSet<MessageKey>,
     pub action_status: String,
+    pub reply: Option<(MessageKey, crate::compose::ReplyInfo)>,
 }
 impl Receiving {
     pub fn load_account(&mut self, id: String, label: String) {
@@ -86,6 +87,7 @@ impl Receiving {
         }
     }
     pub fn open(&mut self, key: &MessageKey) {
+        self.reply = None;
         if let Some(reference) = self.references.get(key) {
             self.enqueue(Request::Body {
                 key: key.clone(),
@@ -261,6 +263,13 @@ impl Receiving {
         self.references.contains_key(key)
     }
     pub fn remove(&mut self, id: &str, mailbox: &mut Mailbox) {
+        if self
+            .reply
+            .as_ref()
+            .is_some_and(|(key, _)| key.account == id)
+        {
+            self.reply = None;
+        }
         self.labels.remove(id);
         self.exhausted.retain(|(account, _)| account != id);
         self.folders.remove(id);
@@ -579,10 +588,11 @@ impl Receiving {
                 if self.references.get(key) != Some(reference) {
                     return Err("Folder changed. Select the message again.");
                 }
+                self.reply = Some((key.clone(), body.reply));
                 // Bound body cache to one selected message; previously viewed messages can be reloaded.
                 for message in &mut mailbox.messages {
                     if &message.key == key {
-                        message.body = body.clone();
+                        message.body = body.text.clone();
                     } else {
                         message.body = "Select this message to load its text.".into();
                     }
@@ -792,7 +802,10 @@ mod tests {
                         key: old,
                         reference
                     },
-                    Answer::Body("stale".into()),
+                    Answer::Body(super::super::Opened {
+                        text: "stale".into(),
+                        reply: Default::default()
+                    }),
                     &mut mail
                 )
                 .is_err()

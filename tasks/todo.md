@@ -40,3 +40,7 @@ Validation: 46 Rust tests and all 109 JavaScript tests passed; one opt-in native
 N04c: explicit read/unread and star/unstar, confirmed UID STORE + FETCH, account isolation, uncertainty gate and loaded starred filter. Implemented for review; provider and native runtime acceptance remain pending. Next: safe MOVE and role mapping, then sending and drafts.
 
 N04d: same-account native folder movement, role labels, strict UID MOVE + COPYUID and source/destination verification, uncertain-outcome gate. Implemented for review. Provider acceptance and native runtime checks remain outstanding. Next: draft composition and SMTP submission.
+
+## N05a — native outgoing workflow (review)
+
+Implemented: saved-account From selection, To/Cc/Bcc, new mail/reply/reply-all/text forward, bounded secure single-draft autosave and recovery, authenticated TLS SMTP submission and a durable accepted/uncertain send guard. Synthetic MIME, journal interruption, recipient isolation, native render and TLS submission tests are required. See [native compose contract](../docs/RUST_COMPOSE.md). Attachments, multi-draft management, Sent-folder confirmation, offline cache and actual provider acceptance remain open.

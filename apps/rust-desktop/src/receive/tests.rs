@@ -70,8 +70,8 @@ fn body_is_read_only_and_rejects_replaced_mailbox() {
         raw
     ));
     let text = body_from(&mut stream, &reference).unwrap_or_else(|e| panic!("{e}"));
-    assert!(text.contains("Hello"));
-    assert!(!text.contains("<img"));
+    assert!(text.text.contains("Hello"));
+    assert!(!text.text.contains("<img"));
     assert!(
         String::from_utf8_lossy(&stream.get_ref().output).contains("UID FETCH 7 (UID BODY.PEEK[])")
     );
@@ -123,7 +123,10 @@ fn text_preview_is_explicitly_truncated_and_message_complexity_is_bounded() {
         )
     };
     let body = body_from(&mut script(&input(&raw)), &reference).unwrap_or_else(|e| panic!("{e}"));
-    assert!(body.ends_with("[Text preview truncated at 262,144 characters.]"));
+    assert!(
+        body.text
+            .ends_with("[Text preview truncated at 262,144 characters.]")
+    );
     raw = "Content-Type: multipart/mixed; boundary=x\r\n\r\n".into();
     for _ in 0..260 {
         raw.push_str("--x\r\nContent-Type: text/plain\r\n\r\npart\r\n");
