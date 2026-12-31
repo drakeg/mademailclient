@@ -174,3 +174,7 @@ Local header search and unread filtering improve triage of loaded folders withou
 ### N04c — native message triage (under review)
 
 Explicit UID-scoped read/unread and star/unstar, server confirmation, uncertain-outcome refresh gate, combined starred/unread filter, account context and native Message menu are implemented with synthetic tests. Opening a live message stays read-only. MOVE/Junk/Trash, send, durable drafts, synchronization, OAuth and installer cutover remain open; no real account used.
+
+### N04d — native folder movement (under review)
+
+Same-account Move to Folder, role-aware Archive/Junk/Trash and Not Junk through the move dialog; exact UID MOVE with UIDPLUS and source/destination confirmation. No permanent deletion, cross-account transfer or fallback. Synthetic protocol/state acceptance; provider and installed-app validation remain open. Next native workflow: draft composition and authenticated sending.

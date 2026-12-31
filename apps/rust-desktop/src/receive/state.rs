@@ -1,5 +1,5 @@
 //! One receive worker, replaceable selection and bounded account refresh queue; UI IDs never serve as IMAP UIDs.
-use super::{FlagChange, Flags, Folder, Page, Reference};
+use super::{FlagChange, Flags, Folder, FolderRole, Page, Reference, same_folder};
 use crate::accounts;
 use made_mail_core::{Account, Mailbox, Message, MessageKey};
 use std::{
@@ -21,6 +21,11 @@ enum Request {
         key: MessageKey,
         reference: Reference,
     },
+    Move {
+        key: MessageKey,
+        reference: Reference,
+        target: Folder,
+    },
     Flag {
         key: MessageKey,
         reference: Reference,
@@ -31,7 +36,9 @@ impl Request {
     fn account(&self) -> &str {
         match self {
             Self::Page { account, .. } | Self::Older { account, .. } => account,
-            Self::Body { key, .. } | Self::Flag { key, .. } => &key.account,
+            Self::Body { key, .. } | Self::Flag { key, .. } | Self::Move { key, .. } => {
+                &key.account
+            }
         }
     }
 }
@@ -39,6 +46,7 @@ enum Answer {
     Page(Page),
     Body(String),
     Flags(Flags),
+    Moved,
 }
 struct Pending {
     generation: u64,
@@ -95,7 +103,7 @@ impl Receiving {
         if !self.references.contains_key(key) {
             Some("Select a loaded server message.")
         } else if self.uncertain.contains(key) {
-            Some("Refresh this folder to confirm its flags before changing them again.")
+            Some("Refresh this folder to confirm the message before changing it again.")
         } else if self.worker.is_some() || self.queued.is_some() || !self.refresh_queue.is_empty() {
             Some("Wait for the current mail operation.")
         } else {
@@ -114,8 +122,69 @@ impl Receiving {
             self.action_status = "Changing message flag on server…".into();
         }
     }
+    pub fn move_targets(&self, key: &MessageKey) -> Vec<Folder> {
+        let Some(reference) = self.references.get(key) else {
+            return vec![];
+        };
+        let Some(folders) = self.folders.get(&key.account) else {
+            return vec![];
+        };
+        if !folders
+            .iter()
+            .any(|f| same_folder(&f.path, &reference.folder) && f.movable())
+        {
+            return vec![];
+        }
+        folders
+            .iter()
+            .filter(|f| f.movable() && !same_folder(&f.path, &reference.folder))
+            .cloned()
+            .collect()
+    }
+    pub fn move_label(&self, key: &MessageKey, target: &Folder) -> String {
+        let folders = self.folders.get(&key.account);
+        let unique = folders.is_some_and(|list| {
+            list.iter()
+                .filter(|f| f.movable() && f.role == target.role)
+                .count()
+                == 1
+        });
+        let source_junk = self.references.get(key).is_some_and(|r| {
+            folders.is_some_and(|list| {
+                list.iter()
+                    .any(|f| same_folder(&f.path, &r.folder) && f.role == FolderRole::Junk)
+            })
+        });
+        let action = match target.role {
+            FolderRole::Archive if unique => "Archive",
+            FolderRole::Junk if unique => "Junk",
+            FolderRole::Trash if unique => "Move to Trash",
+            FolderRole::Inbox if source_junk => "Not Junk",
+            _ => "Move",
+        };
+        format!("{action} → {}", target.label)
+    }
+    pub fn move_unavailable(&self, key: &MessageKey) -> Option<&'static str> {
+        self.flag_unavailable(key).or_else(|| self.move_targets(key).is_empty().then_some("No selectable same-account destination. Refresh All Inboxes to update folder lists."))
+    }
+    pub fn move_selected(&mut self, key: &MessageKey, target: &Folder) {
+        if self.move_unavailable(key).is_none()
+            && self.move_targets(key).contains(target)
+            && let Some(reference) = self.references.get(key).cloned()
+        {
+            self.enqueue(Request::Move {
+                key: key.clone(),
+                reference,
+                target: target.clone(),
+            });
+            self.action_status = "Moving message on server…".into();
+        }
+    }
     pub fn refresh(&mut self, scope: &made_mail_core::Scope) {
-        if matches!(self.queued, Some(Request::Flag { .. })) {
+        if matches!(
+            self.queued,
+            Some(Request::Flag { .. } | Request::Move { .. })
+        ) {
             return;
         }
         match scope {
@@ -200,9 +269,12 @@ impl Receiving {
         mailbox.accounts.retain(|a| a.id != id);
         mailbox.messages.retain(|m| m.key.account != id);
         if self.queued.as_ref().is_some_and(|r| r.account() == id) {
-            if matches!(self.queued, Some(Request::Flag { .. })) {
+            if matches!(
+                self.queued,
+                Some(Request::Flag { .. } | Request::Move { .. })
+            ) {
                 self.action_status =
-                    "Pending flag change cancelled because the account was removed.".into();
+                    "Pending message change cancelled because the account was removed.".into();
             }
             self.queued = None;
         }
@@ -211,7 +283,10 @@ impl Receiving {
         self.generation += 1;
     }
     fn enqueue(&mut self, request: Request) {
-        if matches!(self.queued, Some(Request::Flag { .. })) {
+        if matches!(
+            self.queued,
+            Some(Request::Flag { .. } | Request::Move { .. })
+        ) {
             return;
         }
         self.generation += 1;
@@ -227,20 +302,22 @@ impl Receiving {
         if let Some(worker) = &self.worker {
             let result = match worker.receiver.try_recv() {
                 Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err(if matches!(worker.request, Request::Flag { .. }) {
-                        "Flag change not confirmed. Refresh this folder before trying again."
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(
+                    if matches!(worker.request, Request::Flag { .. } | Request::Move { .. }) {
+                        "Message change not confirmed. Refresh this folder before trying again."
                     } else {
                         "Receiving stopped. Refresh to try again."
-                    }))
-                }
+                    },
+                )),
                 Err(mpsc::TryRecvError::Empty) => None,
             };
             if let Some(result) = result {
                 let Some(worker) = self.worker.take() else {
                     return;
                 };
-                if let Request::Flag { key, reference, .. } = &worker.request {
+                if let Request::Flag { key, reference, .. } | Request::Move { key, reference, .. } =
+                    &worker.request
+                {
                     // Selection changes do not hide a submitted write result. An account removed
                     // in the meantime cannot be repopulated.
                     if self.references.get(key) == Some(reference)
@@ -248,7 +325,18 @@ impl Receiving {
                     {
                         match result.and_then(|answer| self.apply(&worker.request, answer, mailbox))
                         {
-                            Ok(()) => self.action_status = "Server confirmed message flags.".into(),
+                            Ok(()) => {
+                                self.action_status = if let Request::Move { target, .. } =
+                                    &worker.request
+                                {
+                                    format!(
+                                        "Server confirmed move to {}. Open that folder to refresh.",
+                                        target.label
+                                    )
+                                } else {
+                                    "Server confirmed message flags.".into()
+                                }
+                            }
                             Err(error) => {
                                 self.uncertain.insert(key.clone());
                                 self.action_status = error.into();
@@ -256,7 +344,7 @@ impl Receiving {
                         }
                     } else {
                         self.action_status =
-                            "Account or message changed during flag operation. Refresh to confirm."
+                            "Account or message changed during message operation. Refresh to confirm."
                                 .into();
                     }
                 } else if worker.generation == self.generation
@@ -297,6 +385,9 @@ impl Receiving {
                     Request::Older { cursor, .. } => {
                         super::older(&settings, cursor).map(Answer::Page)
                     }
+                    Request::Move {
+                        reference, target, ..
+                    } => super::move_message(&settings, reference, target).map(|()| Answer::Moved),
                     Request::Flag {
                         reference, change, ..
                     } => super::change_flag(&settings, reference, *change).map(Answer::Flags),
@@ -450,6 +541,26 @@ impl Receiving {
                         flagged: header.flagged,
                     });
                 }
+            }
+            (
+                Request::Move {
+                    key,
+                    reference,
+                    target,
+                },
+                Answer::Moved,
+            ) => {
+                if self.references.get(key) != Some(reference) {
+                    return Err("Message changed. Refresh the folder.");
+                }
+                self.references.remove(key);
+                self.uncertain.remove(key);
+                mailbox.messages.retain(|m| &m.key != key);
+                self.exhausted.retain(|(account, path)| {
+                    account != &key.account
+                        || (!same_folder(path, &reference.folder)
+                            && !same_folder(path, &target.path))
+                });
             }
             (Request::Flag { key, reference, .. }, Answer::Flags(flags)) => {
                 if self.references.get(key) != Some(reference) {
@@ -845,5 +956,146 @@ mod tests {
                 .is_ok()
         );
         assert!(state.flag_unavailable(&key).is_none());
+    }
+    #[test]
+    fn confirmed_move_removes_only_source_and_survives_navigation() {
+        let mut state = Receiving::default();
+        let mut mail = Mailbox {
+            accounts: vec![],
+            messages: vec![],
+        };
+        let inbox = Folder {
+            path: "INBOX".into(),
+            label: "Inbox".into(),
+            selectable: true,
+            role: FolderRole::Inbox,
+        };
+        let archive = Folder {
+            path: "Saved".into(),
+            label: "Saved".into(),
+            selectable: true,
+            role: FolderRole::Archive,
+        };
+        for id in ["a", "b"] {
+            state.labels.insert(id.into(), id.into());
+            state
+                .folders
+                .insert(id.into(), vec![inbox.clone(), archive.clone()]);
+            assert!(
+                state
+                    .apply(
+                        &Request::Page {
+                            account: id.into(),
+                            folder: "INBOX".into(),
+                            list: false
+                        },
+                        Answer::Page(page("INBOX")),
+                        &mut mail
+                    )
+                    .is_ok()
+            );
+        }
+        let key = mail.messages[0].key.clone();
+        let other = mail.messages[1].key.clone();
+        assert_eq!(state.move_targets(&key), vec![archive.clone()]);
+        assert_eq!(state.move_label(&key, &archive), "Archive → Saved");
+        state.move_selected(&key, &archive);
+        state.move_selected(&key, &archive);
+        state.refresh(&made_mail_core::Scope::AllInboxes);
+        let Some(request @ Request::Move { .. }) = state.queued.take() else {
+            panic!("move lost")
+        };
+        let (tx, receiver) = mpsc::channel();
+        state.worker = Some(Pending {
+            generation: state.generation,
+            request,
+            receiver,
+        });
+        state.generation += 1;
+        assert!(tx.send(Ok(Answer::Moved)).is_ok());
+        state.poll(
+            &mut mail,
+            &mut String::new(),
+            &eframe::egui::Context::default(),
+        );
+        assert_eq!(mail.messages.len(), 1);
+        assert_eq!(mail.messages[0].key, other);
+        assert!(!state.references.contains_key(&key));
+        assert!(state.references.contains_key(&other));
+        assert!(state.action_status.contains("confirmed move"));
+    }
+
+    #[test]
+    fn move_destinations_are_account_scoped_and_uncertainty_blocks_writes() {
+        let mut state = Receiving::default();
+        let mut mail = Mailbox {
+            accounts: vec![],
+            messages: vec![],
+        };
+        let inbox = Folder {
+            path: "INBOX".into(),
+            label: "Inbox".into(),
+            selectable: true,
+            role: FolderRole::Inbox,
+        };
+        let junk = Folder {
+            path: "Spam".into(),
+            label: "Spam".into(),
+            selectable: true,
+            role: FolderRole::Junk,
+        };
+        let restricted = Folder {
+            path: "All".into(),
+            label: "All".into(),
+            selectable: true,
+            role: FolderRole::Restricted,
+        };
+        let foreign = Folder {
+            path: "Foreign".into(),
+            label: "Foreign".into(),
+            selectable: true,
+            role: FolderRole::Custom,
+        };
+        state.labels.insert("a".into(), "a".into());
+        state
+            .folders
+            .insert("a".into(), vec![inbox.clone(), junk.clone(), restricted]);
+        state.folders.insert("b".into(), vec![foreign.clone()]);
+        let request = Request::Page {
+            account: "a".into(),
+            folder: "Spam".into(),
+            list: false,
+        };
+        assert!(
+            state
+                .apply(&request, Answer::Page(page("Spam")), &mut mail)
+                .is_ok()
+        );
+        let key = mail.messages[0].key.clone();
+        assert_eq!(state.move_targets(&key), vec![inbox.clone()]);
+        assert_eq!(state.move_label(&key, &inbox), "Not Junk → Inbox");
+        state.move_selected(&key, &foreign);
+        assert!(state.queued.is_none());
+        state.move_selected(&key, &inbox);
+        let Some(request @ Request::Move { .. }) = state.queued.take() else {
+            panic!("move lost")
+        };
+        let (tx, receiver) = mpsc::channel();
+        state.worker = Some(Pending {
+            generation: state.generation,
+            request,
+            receiver,
+        });
+        assert!(tx.send(Err("Move not confirmed.")).is_ok());
+        state.poll(
+            &mut mail,
+            &mut String::new(),
+            &eframe::egui::Context::default(),
+        );
+        assert_eq!(mail.messages.len(), 1);
+        assert!(state.move_unavailable(&key).is_some());
+        assert!(state.flag_unavailable(&key).is_some());
+        state.move_selected(&key, &inbox);
+        assert!(state.queued.is_none());
     }
 }

@@ -11,6 +11,7 @@ struct MadeMail {
     accounts: account_dialog::AccountDialog,
     scope: Scope,
     selected: Option<MessageKey>,
+    move_prompt: Option<MessageKey>,
     status: String,
     _menus: menus::NativeMenus,
     folders: Vec<egui::Id>,
@@ -44,6 +45,7 @@ impl MadeMail {
             ),
             scope: Scope::AllInboxes,
             selected: None,
+            move_prompt: None,
             status: if sample {
                 "FICTIONAL SAMPLE · no mail connections"
             } else {
@@ -86,6 +88,57 @@ impl MadeMail {
             change.apply(message);
         } else {
             self.receiving.flag(&key, change);
+        }
+    }
+    fn prompt_move(&mut self) {
+        if !self.accounts.is_open()
+            && let Some(key) = &self.selected
+            && self.receiving.move_unavailable(key).is_none()
+        {
+            self.move_prompt = Some(key.clone());
+        }
+    }
+    fn move_dialog(&mut self, ctx: &egui::Context) {
+        let Some(key) = self.move_prompt.clone() else {
+            return;
+        };
+        if self.selected.as_ref() != Some(&key) || self.accounts.is_open() {
+            self.move_prompt = None;
+            return;
+        }
+        let mut chosen = None;
+        let response = egui::Modal::new(egui::Id::unique("move-message")).show(ctx, |ui| {
+            ui.heading("Move message to folder");
+            if let Some(message) = self.mailbox.messages.iter().find(|m| m.key == key) {
+                ui.label(&message.subject);
+                if let Some(account) = self.mailbox.accounts.iter().find(|a| a.id == key.account) {
+                    ui.label(format!("{} · {}", account.label, message.folder));
+                }
+            }
+            if let Some(reason) = self.receiving.move_unavailable(&key) {
+                ui.label(reason);
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for target in self.receiving.move_targets(&key) {
+                            if ui
+                                .button(self.receiving.move_label(&key, &target))
+                                .on_hover_text(&target.path)
+                                .clicked()
+                            {
+                                chosen = Some(target);
+                            }
+                        }
+                    });
+            }
+            ui.button("Cancel").clicked()
+        });
+        if let Some(target) = chosen {
+            self.receiving.move_selected(&key, &target);
+            self.move_prompt = None;
+        } else if response.inner || response.should_close() {
+            self.move_prompt = None;
         }
     }
     fn keyboard(&mut self, ctx: &egui::Context) {
@@ -192,8 +245,13 @@ impl eframe::App for MadeMail {
                     })
                 }),
                 "accounts" => self.accounts.open(&ctx),
-                "toggle-read" if !self.accounts.is_open() => self.flag_selected(false),
-                "toggle-star" if !self.accounts.is_open() => self.flag_selected(true),
+                "toggle-read" if !self.accounts.is_open() && self.move_prompt.is_none() => {
+                    self.flag_selected(false)
+                }
+                "toggle-star" if !self.accounts.is_open() && self.move_prompt.is_none() => {
+                    self.flag_selected(true)
+                }
+                "move-folder" => self.prompt_move(),
                 "refresh" => {
                     self.receiving.refresh(&self.scope);
                     self.status = "Refresh requested for the current mailbox.".into();
@@ -249,7 +307,7 @@ impl eframe::App for MadeMail {
             self.selected = None;
         }
 
-        if !self.accounts.is_open() {
+        if !self.accounts.is_open() && self.move_prompt.is_none() {
             self.keyboard(&ctx);
         }
         self.folders.clear();
@@ -293,6 +351,17 @@ impl eframe::App for MadeMail {
                                 egui::Button::new(if message.flagged { "Unstar" } else { "Star" }),
                             )
                             .clicked();
+                        let move_clicked = ui
+                            .add_enabled(
+                                !self.accounts.is_open()
+                                    && self.receiving.move_unavailable(&message.key).is_none(),
+                                egui::Button::new("Move to Folder…"),
+                            )
+                            .clicked();
+                        if move_clicked {
+                            self.prompt_move();
+                            ui.close();
+                        }
                         if read || star {
                             self.flag_selected(star);
                             ui.close();
@@ -526,8 +595,12 @@ impl eframe::App for MadeMail {
             actionable,
             selected.is_some_and(|m| m.unread),
             selected.is_some_and(|m| m.flagged),
+            !self.accounts.is_open()
+                && self.move_prompt.is_none()
+                && selected.is_some_and(|m| self.receiving.move_unavailable(&m.key).is_none()),
         );
         let mut flag_action = None;
+        let mut move_action = false;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(14.0);
             if let Some(message) = self
@@ -579,7 +652,18 @@ impl eframe::App for MadeMail {
                         read.on_disabled_hover_text(reason);
                         star.on_disabled_hover_text(reason);
                     }
-                    for label in ["Reply", "Reply All", "Forward", "Junk", "Delete"] {
+                    let move_reason = if self.accounts.is_open() {
+                        Some("Close account settings first.")
+                    } else {
+                        self.receiving.move_unavailable(&message.key)
+                    };
+                    let button =
+                        ui.add_enabled(move_reason.is_none(), egui::Button::new("Move to…"));
+                    move_action = button.clicked();
+                    if let Some(reason) = move_reason {
+                        button.on_disabled_hover_text(reason);
+                    }
+                    for label in ["Reply", "Reply All", "Forward"] {
                         ui.add_enabled(false, egui::Button::new(label))
                             .on_disabled_hover_text(
                                 "Provider operations are not connected in this evaluation.",
@@ -607,6 +691,10 @@ impl eframe::App for MadeMail {
         if let Some(star) = flag_action {
             self.flag_selected(star);
         }
+        if move_action {
+            self.prompt_move();
+        }
+        self.move_dialog(&ctx);
         // Native menu clicks need servicing even when the window is otherwise idle.
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
