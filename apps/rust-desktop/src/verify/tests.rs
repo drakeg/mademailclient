@@ -358,3 +358,97 @@ fn authenticated_tls_connection_loads_folders_and_empty_inbox_read_only() {
         .join()
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
+
+#[test]
+fn submission_requires_every_recipient_before_data_and_does_not_retry() {
+    use crate::compose::{Outcome, Submission};
+    let submission = Submission {
+        from: "me@example.invalid".into(),
+        recipients: vec!["a@example.invalid".into(), "b@example.invalid".into()],
+        data: "Subject: fixture\r\n\r\nZml4dHVyZQ==\r\n".into(),
+    };
+    let (mut wire, output) = memory("250 ok\r\n250 ok\r\n550 refused\r\n");
+    assert!(matches!(
+        submit_envelope(&mut wire, &submission),
+        Outcome::NotSent(_)
+    ));
+    assert!(
+        !String::from_utf8_lossy(&output.lock().unwrap_or_else(|e| panic!("{e}"))).contains("DATA")
+    );
+    let (mut wire, output) = memory("250 ok\r\n250 ok\r\n250 ok\r\n354 proceed\r\n");
+    assert!(matches!(
+        submit_envelope(&mut wire, &submission),
+        Outcome::Uncertain
+    ));
+    let transcript = output.lock().unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        String::from_utf8_lossy(&transcript)
+            .matches("DATA\r\n")
+            .count(),
+        1
+    );
+    assert!(transcript.ends_with(b".\r\n"));
+    let (mut wire, output) =
+        memory("250 ok\r\n250 ok\r\n250 ok\r\n354 proceed\r\n250 accepted\r\n");
+    assert!(matches!(
+        submit_envelope(&mut wire, &submission),
+        Outcome::Accepted
+    ));
+    assert!(
+        output
+            .lock()
+            .unwrap_or_else(|e| panic!("{e}"))
+            .ends_with(b"QUIT\r\n")
+    );
+}
+
+#[test]
+fn synthetic_tls_smtp_auth_then_single_submission() {
+    use crate::compose::{Outcome, Submission};
+    let (client, accept) = socket_pair();
+    let server = std::thread::spawn(move || {
+        let stream = accept
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+        let mut wire = Wire::new(identity().accept(stream).unwrap_or_else(|e| panic!("{e}")));
+        send(&mut wire, "220 fixture");
+        let mut transcript = vec![];
+        authenticated(&mut wire, false, &mut transcript);
+        assert_eq!(
+            transcript.last().map(String::as_str),
+            Some("MAIL FROM:<me@example.invalid>")
+        );
+        send(&mut wire, "250 accepted");
+        assert_eq!(read(&mut wire), "RCPT TO:<recipient@example.invalid>");
+        send(&mut wire, "250 accepted");
+        assert_eq!(read(&mut wire), "DATA");
+        send(&mut wire, "354 send content");
+        assert_eq!(read(&mut wire), "Subject: fixture");
+        assert_eq!(read(&mut wire), "");
+        assert_eq!(read(&mut wire), "Zml4dHVyZQ==");
+        assert_eq!(read(&mut wire), ".");
+        send(&mut wire, "250 accepted");
+        assert_eq!(read(&mut wire), "QUIT");
+    });
+    let mut wire = secure_stream(
+        DeadlineStream::new(client, Instant::now() + Duration::from_secs(5)),
+        "localhost",
+        Security::Tls,
+        false,
+        &connector(true),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert!(smtp_auth(&mut wire, "fixture-user", "fictional-password").is_ok());
+    let submission = Submission {
+        from: "me@example.invalid".into(),
+        recipients: vec!["recipient@example.invalid".into()],
+        data: "Subject: fixture\r\n\r\nZml4dHVyZQ==\r\n".into(),
+    };
+    assert!(matches!(
+        submit_envelope(&mut wire, &submission),
+        Outcome::Accepted
+    ));
+    server
+        .join()
+        .unwrap_or_else(|e| std::panic::resume_unwind(e));
+}

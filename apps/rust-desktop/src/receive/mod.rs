@@ -69,7 +69,7 @@ pub fn older(settings: &Settings, cursor: &Reference) -> Result<Page> {
         headers: headers_before(&mut reader, &cursor.folder, Some(cursor))?,
     })
 }
-pub fn body(settings: &Settings, reference: &Reference) -> Result<String> {
+pub fn body(settings: &Settings, reference: &Reference) -> Result<Opened> {
     let mut reader = crate::verify::imap_reader(settings)?;
     body_from(&mut reader, reference)
 }
@@ -557,7 +557,11 @@ fn headers_before<S: Read + Write>(
     headers.sort_by_key(|h| std::cmp::Reverse(h.reference.uid));
     Ok(headers)
 }
-fn body_from<S: Read + Write>(reader: &mut BufReader<S>, reference: &Reference) -> Result<String> {
+pub struct Opened {
+    pub text: String,
+    pub reply: crate::compose::ReplyInfo,
+}
+fn body_from<S: Read + Write>(reader: &mut BufReader<S>, reference: &Reference) -> Result<Opened> {
     if reference.uid == 0 || reference.size > 1_048_576 {
         return Err("This message exceeds the 1 MiB reading limit.");
     }
@@ -607,7 +611,37 @@ fn body_from<S: Read + Write>(reader: &mut BufReader<S>, reference: &Reference) 
                     if text.chars().count() > 262_144 {
                         preview.push_str("\n\n[Text preview truncated at 262,144 characters.]");
                     }
-                    body = Some(preview);
+                    let collect = |list: Option<mail_parser::AddressList<'_>>| {
+                        list.into_iter()
+                            .flat_map(|a| a.mailboxes())
+                            .filter_map(|a| a.address())
+                            .take(32)
+                            .map(str::to_owned)
+                            .collect()
+                    };
+                    body = Some(Opened {
+                        text: preview,
+                        reply: crate::compose::ReplyInfo {
+                            from: collect(message.from()),
+                            reply_to: collect(message.reply_to()),
+                            to: collect(message.to()),
+                            cc: collect(message.cc()),
+                            id: message
+                                .message_id()
+                                .filter(|id| id.len() <= 240)
+                                .unwrap_or_default()
+                                .to_owned(),
+                            overflow: [
+                                message.from(),
+                                message.reply_to(),
+                                message.to(),
+                                message.cc(),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|list| list.mailboxes().count() > 32),
+                        },
+                    });
                 }
             }
         }

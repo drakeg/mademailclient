@@ -247,7 +247,7 @@ impl OsStore {
         })
     }
     fn entry(&self, key: &str) -> Result<keyring_core::Entry> {
-        if key != REGISTRY && !valid_id(key) {
+        if key != REGISTRY && !crate::compose::valid_store_key(key) && !valid_id(key) {
             return Err("Invalid credential identifier.");
         }
         #[cfg(target_os = "windows")]
@@ -489,4 +489,15 @@ mod credential_access_tests {
         assert!(load(&Unowned, &uuid::Uuid::new_v4().to_string()).is_err());
         assert!(load(&Unowned, "registry-v1").is_err());
     }
+}
+
+pub fn compose_lock() -> Result<std::fs::File> {
+    #[cfg(target_os = "windows")]
+    let root = std::env::var_os("LOCALAPPDATA");
+    #[cfg(not(target_os = "windows"))]
+    let root = std::env::var_os("HOME");
+    let path = std::path::PathBuf::from(root.ok_or("Local settings directory unavailable.")?)
+        .join(".made-mail-rust-evaluation");
+    std::fs::create_dir_all(&path).map_err(|_| "Could not prepare compose lock.")?;
+    lock_at(&path.join("compose.lock"))
 }

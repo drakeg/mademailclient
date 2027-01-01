@@ -2,7 +2,7 @@
 
 Made Mail is moving toward a Rust desktop runtime without Electron or a webview. This branch starts an independent, original evaluation; **it is not yet a usable replacement email client**. No Mailcraft source or assets are used.
 
-The executable starts empty. Its Accounts menu saves settings in a separate OS credential namespace, tests sign-ins explicitly, and can load folders and recent messages through the [receiving and explicit triage flow](RUST_RECEIVING.md). No Electron profile is accessed. Mac/Windows menus and window decorations remain native; Linux has an in-window menu. Selected live messages support confirmed read/star changes and same-account Move to Folder; sending and permanent deletion remain disabled. Use `--sample` for invented mail, or `--account-fixture` for invented mail plus temporary settings without network or OS credentials.
+The executable starts empty. Its Accounts menu saves settings in a separate OS credential namespace, tests sign-ins explicitly, and can load folders and recent messages through the [receiving and explicit triage flow](RUST_RECEIVING.md). No Electron profile is accessed. Mac/Windows menus and window decorations remain native; Linux has an in-window menu. Selected live messages support confirmed read/star changes and same-account Move to Folder; plain-text composition and SMTP submission are available through [the compose workflow](RUST_COMPOSE.md); permanent deletion remains disabled. Use `--sample` or `--account-fixture` for invented mail and temporary settings without network or OS credentials, or `--compose-fixture` to open the fictional composer directly.
 
 ## Development
 
@@ -44,7 +44,7 @@ For GUI acceptance only, `cargo run -p made-mail-native -- --account-fixture` us
 
 ## Verify saved sign-ins (N03b)
 
-Accounts → Test IMAP and SMTP… shows the exact servers and requests explicit confirmation. Verification uses trusted TLS, public-address DNS checks and bounded protocol handling, then reports IMAP and SMTP independently. It authenticates only: no mailbox is opened and no email is submitted. Read-only receiving is a separate explicitly requested operation; browser sign-in, provider discovery and sending remain later work. See [verification safeguards and limits](RUST_CONNECTION_VERIFICATION.md).
+Accounts → Test IMAP and SMTP… shows the exact servers and requests explicit confirmation. Verification uses trusted TLS, public-address DNS checks and bounded protocol handling, then reports IMAP and SMTP independently. It authenticates only: no mailbox is opened and no email is submitted. Read-only receiving is a separate explicitly requested operation; browser sign-in and provider discovery remain later work; explicit submission is a separate compose operation. See [verification safeguards and limits](RUST_CONNECTION_VERIFICATION.md).
 
 In `--account-fixture` mode the **Preview sign-in test…** button shows the confirmation, but Verify is disabled and a runtime guard prevents network use. Test certificates are used only by synthetic loopback tests, never production trust.
 

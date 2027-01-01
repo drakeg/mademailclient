@@ -343,3 +343,70 @@ fn smtp_auth<S: Read + Write>(wire: &mut Wire<S>, user: &str, password: &str) ->
 }
 #[cfg(test)]
 mod tests;
+
+/// Authenticate on the existing validated TLS boundary; submit exactly once.
+pub fn submit(
+    settings: &Settings,
+    submission: &crate::compose::Submission,
+) -> crate::compose::Outcome {
+    use crate::compose::Outcome;
+    let connect = || -> Result<_> {
+        settings.validate()?;
+        let connector = TlsConnector::builder()
+            .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+            .build()
+            .map_err(|_| "Could not initialize trusted TLS.")?;
+        let stream = DeadlineStream::connect(
+            network::resolve(&settings.smtp_host, settings.smtp_port)?,
+            Instant::now() + Duration::from_secs(25),
+        )?;
+        let mut wire = secure_stream(
+            stream,
+            &settings.smtp_host,
+            settings.smtp_security,
+            false,
+            &connector,
+        )?;
+        smtp_auth(&mut wire, &settings.smtp_user, &settings.smtp_password)?;
+        Ok(wire)
+    };
+    match connect() {
+        Ok(mut wire) => submit_envelope(&mut wire, submission),
+        Err(e) => Outcome::NotSent(e),
+    }
+}
+fn submit_envelope<S: Read + Write>(
+    wire: &mut Wire<S>,
+    submission: &crate::compose::Submission,
+) -> crate::compose::Outcome {
+    use crate::compose::Outcome;
+    let prepare = (|| -> Result<()> {
+        wire.send(&format!("MAIL FROM:<{}>", submission.from))?;
+        wire.smtp_reply("250")?;
+        for recipient in &submission.recipients {
+            wire.send(&format!("RCPT TO:<{recipient}>"))?;
+            wire.smtp_reply("250")?;
+        }
+        wire.send("DATA")?;
+        wire.smtp_reply("354")?;
+        Ok(())
+    })();
+    if prepare.is_err() {
+        return Outcome::NotSent(
+            "SMTP rejected or interrupted the envelope before message content was submitted. Review recipients and account settings.",
+        );
+    }
+    // After DATA starts, even a failed write or missing final reply is ambiguous.
+    // Base64 text and validated/folded headers cannot contain a dot-terminator line.
+    let result = wire
+        .reader
+        .get_mut()
+        .write_all(submission.data.as_bytes())
+        .and_then(|()| wire.reader.get_mut().write_all(b".\r\n"))
+        .and_then(|()| wire.reader.get_mut().flush());
+    if result.is_err() || wire.smtp_reply("250").is_err() {
+        return Outcome::Uncertain;
+    }
+    let _ = wire.send("QUIT");
+    Outcome::Accepted
+}

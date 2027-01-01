@@ -178,3 +178,7 @@ Explicit UID-scoped read/unread and star/unstar, server confirmation, uncertain-
 ### N04d — native folder movement (under review)
 
 Same-account Move to Folder, role-aware Archive/Junk/Trash and Not Junk through the move dialog; exact UID MOVE with UIDPLUS and source/destination confirmation. No permanent deletion, cross-account transfer or fallback. Synthetic protocol/state acceptance; provider and installed-app validation remain open. Next native workflow: draft composition and authenticated sending.
+
+## N05a — native outgoing workflow (review)
+
+Implemented: saved-account From selection, To/Cc/Bcc, new mail/reply/reply-all/text forward, bounded secure single-draft autosave and recovery, authenticated TLS SMTP submission and a durable accepted/uncertain send guard. Synthetic MIME, journal interruption, recipient isolation, native render and TLS submission tests are required. See [native compose contract](RUST_COMPOSE.md). Attachments, multi-draft management, Sent-folder confirmation, offline cache and actual provider acceptance remain open.

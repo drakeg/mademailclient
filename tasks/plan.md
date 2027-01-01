@@ -21,3 +21,7 @@ Existing web demo remains separate. Hosted functionality is deferred. Current El
 ## N04a — bounded read-only receiving
 
 Implemented for review: explicit saved-account receiving, server folders, newest 50 header rows, unified/per-account Inbox and individual folder navigation, plain-text body loading, separate UI/server IDs and stale UIDVALIDITY guards. Startup is empty; sample mail is opt-in. Latest pending selection replaces old requests, credentials stay out of UI replies, and live read flags are unchanged. See docs/RUST_RECEIVING.md for limits and synthetic evidence. Real-provider acceptance, background sync/pagination, mutation journal, sending, rules and installer cutover remain open; N04 is not complete.
+
+## N05a — native outgoing workflow (review)
+
+Implemented: saved-account From selection, To/Cc/Bcc, new mail/reply/reply-all/text forward, bounded secure single-draft autosave and recovery, authenticated TLS SMTP submission and a durable accepted/uncertain send guard. Synthetic MIME, journal interruption, recipient isolation, native render and TLS submission tests are required. See [native compose contract](../docs/RUST_COMPOSE.md). Attachments, multi-draft management, Sent-folder confirmation, offline cache and actual provider acceptance remain open.

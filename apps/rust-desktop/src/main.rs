@@ -1,4 +1,5 @@
 mod account_dialog;
+mod compose;
 // Rust desktop evaluation. Never opens the Electron profile.
 mod menus;
 use eframe::egui;
@@ -8,6 +9,7 @@ struct MadeMail {
     mailbox: Mailbox,
     receiving: receive::state::Receiving,
     sample: bool,
+    composer: compose::Composer,
     accounts: account_dialog::AccountDialog,
     scope: Scope,
     selected: Option<MessageKey>,
@@ -28,8 +30,10 @@ impl MadeMail {
     fn new(
         cc: &eframe::CreationContext<'_>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let sample = std::env::args().any(|arg| arg == "--sample" || arg == "--account-fixture");
-        Ok(Self {
+        let compose_fixture = std::env::args().any(|arg| arg == "--compose-fixture");
+        let sample = compose_fixture
+            || std::env::args().any(|arg| arg == "--sample" || arg == "--account-fixture");
+        let mut app = Self {
             mailbox: if sample {
                 Mailbox::sample()
             } else {
@@ -40,9 +44,8 @@ impl MadeMail {
             },
             receiving: Default::default(),
             sample,
-            accounts: account_dialog::AccountDialog::new(
-                std::env::args().any(|arg| arg == "--account-fixture"),
-            ),
+            composer: Default::default(),
+            accounts: account_dialog::AccountDialog::new(sample),
             scope: Scope::AllInboxes,
             selected: None,
             move_prompt: None,
@@ -62,7 +65,45 @@ impl MadeMail {
             flagged_only: false,
             auto_refresh: false,
             next_refresh: std::time::Instant::now(),
-        })
+        };
+        if compose_fixture {
+            app.compose(None);
+        }
+        Ok(app)
+    }
+    fn compose(&mut self, mode: Option<compose::Mode>) {
+        if self.accounts.is_open() || self.move_prompt.is_some() || self.composer.is_open() {
+            return;
+        }
+        let sample_info = compose::ReplyInfo {
+            from: vec!["sender@example.invalid".into()],
+            ..Default::default()
+        };
+        let seed = mode.and_then(|mode| {
+            let message = self
+                .mailbox
+                .messages
+                .iter()
+                .find(|m| Some(&m.key) == self.selected.as_ref())?;
+            let info = if self.sample {
+                &sample_info
+            } else {
+                &self
+                    .receiving
+                    .reply
+                    .as_ref()
+                    .filter(|(key, _)| key == &message.key)?
+                    .1
+            };
+            Some((message, info, mode))
+        });
+        if mode.is_some() && seed.is_none() {
+            self.status = "Load the selected message before replying or forwarding.".into();
+            return;
+        }
+        if let Err(e) = self.composer.open(self.sample, &self.mailbox, seed) {
+            self.status = e.into();
+        }
     }
     fn select(&mut self, key: MessageKey) {
         if self.receiving.is_remote(&key) {
@@ -92,6 +133,7 @@ impl MadeMail {
     }
     fn prompt_move(&mut self) {
         if !self.accounts.is_open()
+            && !self.composer.is_open()
             && let Some(key) = &self.selected
             && self.receiving.move_unavailable(key).is_none()
         {
@@ -244,11 +286,23 @@ impl eframe::App for MadeMail {
                         },
                     })
                 }),
-                "accounts" => self.accounts.open(&ctx),
-                "toggle-read" if !self.accounts.is_open() && self.move_prompt.is_none() => {
+                "accounts" if !self.composer.is_open() => self.accounts.open(&ctx),
+                "compose" => self.compose(None),
+                "reply" => self.compose(Some(compose::Mode::Reply)),
+                "reply-all" => self.compose(Some(compose::Mode::ReplyAll)),
+                "forward" => self.compose(Some(compose::Mode::Forward)),
+                "toggle-read"
+                    if !self.accounts.is_open()
+                        && self.move_prompt.is_none()
+                        && !self.composer.is_open() =>
+                {
                     self.flag_selected(false)
                 }
-                "toggle-star" if !self.accounts.is_open() && self.move_prompt.is_none() => {
+                "toggle-star"
+                    if !self.accounts.is_open()
+                        && self.move_prompt.is_none()
+                        && !self.composer.is_open() =>
+                {
                     self.flag_selected(true)
                 }
                 "move-folder" => self.prompt_move(),
@@ -307,7 +361,7 @@ impl eframe::App for MadeMail {
             self.selected = None;
         }
 
-        if !self.accounts.is_open() && self.move_prompt.is_none() {
+        if !self.accounts.is_open() && self.move_prompt.is_none() && !self.composer.is_open() {
             self.keyboard(&ctx);
         }
         self.folders.clear();
@@ -316,6 +370,10 @@ impl eframe::App for MadeMail {
         egui::Panel::top("menu").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    if ui.button("New Message / Draft…").clicked() {
+                        self.compose(None);
+                        ui.close();
+                    }
                     if ui.button("Accounts…").clicked() {
                         self.accounts.open(&ctx);
                     }
@@ -358,6 +416,24 @@ impl eframe::App for MadeMail {
                                 egui::Button::new("Move to Folder…"),
                             )
                             .clicked();
+                        let ready = !self.accounts.is_open()
+                            && !self.composer.is_open()
+                            && (self.sample
+                                || self
+                                    .receiving
+                                    .reply
+                                    .as_ref()
+                                    .is_some_and(|(key, _)| key == &message.key));
+                        for (label, mode) in [
+                            ("Reply", compose::Mode::Reply),
+                            ("Reply All", compose::Mode::ReplyAll),
+                            ("Forward", compose::Mode::Forward),
+                        ] {
+                            if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                                self.compose(Some(mode));
+                                ui.close();
+                            }
+                        }
                         if move_clicked {
                             self.prompt_move();
                             ui.close();
@@ -388,6 +464,7 @@ impl eframe::App for MadeMail {
             ui.horizontal(|ui| {
                 ui.heading("Made Mail");
                 ui.separator();
+                if ui.add_enabled(!self.composer.is_open() && !self.accounts.is_open(), egui::Button::new("New Message / Draft…")).clicked() { self.compose(None); }
                 ui.label(if self.sample {
                     "Fictional sample"
                 } else {
@@ -590,17 +667,31 @@ impl eframe::App for MadeMail {
             .find(|m| Some(&m.key) == self.selected.as_ref());
         let actionable = selected
             .is_some_and(|m| self.sample || self.receiving.flag_unavailable(&m.key).is_none())
-            && !self.accounts.is_open();
+            && !self.accounts.is_open()
+            && !self.composer.is_open();
         self._menus.update_message(
             actionable,
             selected.is_some_and(|m| m.unread),
             selected.is_some_and(|m| m.flagged),
             !self.accounts.is_open()
                 && self.move_prompt.is_none()
+                && !self.composer.is_open()
                 && selected.is_some_and(|m| self.receiving.move_unavailable(&m.key).is_none()),
+            !self.accounts.is_open()
+                && !self.composer.is_open()
+                && self.move_prompt.is_none()
+                && selected.is_some_and(|m| {
+                    self.sample
+                        || self
+                            .receiving
+                            .reply
+                            .as_ref()
+                            .is_some_and(|(key, _)| key == &m.key)
+                }),
         );
         let mut flag_action = None;
         let mut move_action = false;
+        let mut compose_action = None;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(14.0);
             if let Some(message) = self
@@ -663,11 +754,22 @@ impl eframe::App for MadeMail {
                     if let Some(reason) = move_reason {
                         button.on_disabled_hover_text(reason);
                     }
-                    for label in ["Reply", "Reply All", "Forward"] {
-                        ui.add_enabled(false, egui::Button::new(label))
-                            .on_disabled_hover_text(
-                                "Provider operations are not connected in this evaluation.",
-                            );
+                    let ready = !self.accounts.is_open()
+                        && !self.composer.is_open()
+                        && (self.sample
+                            || self
+                                .receiving
+                                .reply
+                                .as_ref()
+                                .is_some_and(|(key, _)| key == &message.key));
+                    for (label, mode) in [
+                        ("Reply", compose::Mode::Reply),
+                        ("Reply All", compose::Mode::ReplyAll),
+                        ("Forward", compose::Mode::Forward),
+                    ] {
+                        if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                            compose_action = Some(mode);
+                        }
                     }
                 });
                 ui.separator();
@@ -694,7 +796,11 @@ impl eframe::App for MadeMail {
         if move_action {
             self.prompt_move();
         }
+        if let Some(mode) = compose_action {
+            self.compose(Some(mode));
+        }
         self.move_dialog(&ctx);
+        self.composer.show(&ctx);
         // Native menu clicks need servicing even when the window is otherwise idle.
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
