@@ -17,3 +17,7 @@ Rust desktop migration: read docs/RUST_DESKTOP.md, tasks/plan.md and ADR 0004. N
 Keep README badges aligned with actual manifests, license and workflows; use dynamic GitHub status and release badges, never hardcoded passing statuses.
 
 For native compose changes, read docs/RUST_COMPOSE.md. Never reset a submitted/uncertain record into an editable draft automatically; a provider acceptance response is not delivery proof. Keep fixture paths network- and OS-credential-free.
+
+## Paperclip GitHub-first development (organization standard)
+
+Follow [central Paperclip GitHub-first standard](https://github.com/drakeg/madmallard-repository-standards/blob/main/PAPERCLIP_GITHUB_FIRST.md). Paperclip agents must use independently hosted, isolated development runners: fetch this repository's **actual default branch**, implement and test in a `paperclip/<agent>/<task>` branch, push the exact revision, and dispatch the GitHub-hosted `paperclip-pr-publish.yml` workflow with branch/full SHA/open issue number. A real PR URL and passing CI are delivery requirements. Do not depend on the owner's MacBook Pro, share GitHub tokens in containers or GitHub issues, use generated setup credentials, or bypass branch protections. Keep this repository's app/deployment behavior and data unchanged unless separately authorized; GitHub hosts CI/PR and eligible static Pages, while existing dynamic hosting stays in place.
